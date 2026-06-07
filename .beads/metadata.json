@@ -1,0 +1,7 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "embedded",
+  "dolt_database": "sidescroll_image_tool",
+  "project_id": "4b8f27fc-27e0-4033-b3be-ef678c7df77b"
+}
