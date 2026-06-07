@@ -30,12 +30,45 @@ WORKFLOW_FILE = os.path.join(os.path.dirname(__file__), "workflow_api.json")
 OUTPUT_DIR = "./outputs"
 PROMPT_NODE_ID = "6"          # CLIPTextEncode (positive) node in the workflow
 SEED_NODE_ID = "3"            # KSampler node (to randomize seed)
+LATENT_NODE_ID = "5"          # EmptyLatentImage node (controls generation size)
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(message)s",
 )
 log = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# Resolution helpers
+# ---------------------------------------------------------------------------
+
+def _round64(n):
+    """Round to nearest multiple of 64, minimum 64."""
+    return max(64, round(n / 64) * 64)
+
+
+def calc_generation_size(target_w, target_h, preferred_min=512, max_gen=1024):
+    """Calculate SD-friendly generation size for a given target resolution.
+
+    Maintains aspect ratio, scales smallest dimension toward *preferred_min*,
+    rounds to multiples of 64 (SD1.5 latent constraint), and caps at *max_gen*.
+
+    Examples:
+        32x32  → 512x512
+        64x32  → 1024x512
+        128x32 → 1024x256
+    """
+    aspect = target_w / target_h
+    if aspect >= 1.0:
+        gen_w = min(max_gen, _round64(preferred_min * aspect))
+        gen_h = _round64(gen_w / aspect)
+    else:
+        gen_h = min(max_gen, _round64(preferred_min / aspect))
+        gen_w = _round64(gen_h * aspect)
+    gen_w = max(64, gen_w)
+    gen_h = max(64, gen_h)
+    return (gen_w, gen_h)
 
 
 # ---------------------------------------------------------------------------
@@ -179,24 +212,35 @@ def download_image(filename, subfolder, type_):
         return resp.read()
 
 
-def resize_image(image_bytes, target_width, target_height):
-    """Resize image_bytes to (target_width, target_height) using NEAREST neighbor.
+def resize_image(image_bytes, target_width, target_height, palette_colors=256):
+    """Resize and quantize image_bytes for crisp pixel-art output.
 
-    NEAREST preserves the sharp pixel-art look without blurring.
-    Returns the resized image as PNG bytes.
+    Steps:
+    1. NEAREST-neighbor resize to target (preserves sharp edges).
+    2. Color quantization with ordered dithering to reduce the palette,
+       which forces muddy gradients from SD into discrete pixel-art colors.
+
+    Returns the processed image as PNG bytes.
     """
     img = Image.open(io.BytesIO(image_bytes))
     if img.mode == "RGBA":
-        # Composite onto white background before resizing
-        bg = Image.new("RGB", img.size, (255, 255, 255))
+        bg = Image.new("RGB", img.size, (0, 0, 0))
         bg.paste(img, mask=img.split()[3])
         img = bg
     elif img.mode not in ("RGB", "L"):
         img = img.convert("RGB")
 
     original_size = img.size
+
+    # Step 1: Nearest-neighbor resize
     resized = img.resize((target_width, target_height), Image.NEAREST)
     log.info("Resized %s → %dx%d", original_size, target_width, target_height)
+
+    # Step 2: Quantize to limited palette (ordered dithering preserves detail)
+    if resized.mode == "RGB":
+        quantized = resized.quantize(colors=palette_colors, method=Image.Quantize.MEDIANCUT)
+        resized = quantized.convert("RGB")
+        log.info("Quantized palette to %d colors", palette_colors)
 
     buf = io.BytesIO()
     resized.save(buf, format="PNG")
@@ -207,7 +251,7 @@ def resize_image(image_bytes, target_width, target_height):
 # Main entry point
 # ---------------------------------------------------------------------------
 
-def generate_asset(prompt, output_dir=None, seed=None, resolution=None):
+def generate_asset(prompt, output_dir=None, seed=None, resolution=None, palette_colors=256):
     """Generate a sprite via ComfyUI and save it to disk.
 
     Args:
@@ -216,6 +260,7 @@ def generate_asset(prompt, output_dir=None, seed=None, resolution=None):
         seed: Optional fixed seed for reproducibility. None = randomize.
         resolution: (width, height) tuple to resize the output image.
                      Uses NEAREST-neighbor scaling for crisp pixel art.
+        palette_colors: Max colors in the quantized palette (default 256, use 32-64 for retro).
 
     Returns:
         Path to the saved image file.
@@ -228,8 +273,31 @@ def generate_asset(prompt, output_dir=None, seed=None, resolution=None):
     with open(WORKFLOW_FILE) as f:
         workflow = json.load(f)
 
+    # Calculate generation size and set latent dimensions
+    generation_size = None
+    if resolution:
+        generation_size = calc_generation_size(resolution[0], resolution[1])
+        workflow[LATENT_NODE_ID]["inputs"]["width"] = generation_size[0]
+        workflow[LATENT_NODE_ID]["inputs"]["height"] = generation_size[1]
+        log.info("Target %sx%s → generating at %sx%s",
+                  resolution[0], resolution[1], generation_size[0], generation_size[1])
+    else:
+        log.info("Generating at workflow default size")
+
     # Inject prompt into the positive CLIP node
-    full_prompt = f"pixel art, {prompt}, retro game sprite, isolated background"
+    # Prompt template optimized for tileable sidescroll textures.
+    # The workflow uses SeamlessTile + MakeCircularVAE (x_only), so the
+    # prompt cues the model toward a continuous texture rather than a
+    # single centered object.
+    full_prompt = (
+        f"(pixel art:1.3), (seamless tileable texture:1.2), "
+        f"{prompt}, "
+        f"2D side-scroller game level asset, "
+        f"horizontal repeating pattern, "
+        f"16-bit platformer style, "
+        f"crisp macro pixels, clean details, "
+        f"uniform composition"
+    )
     workflow[PROMPT_NODE_ID]["inputs"]["text"] = full_prompt
     log.info("Positive prompt: %r", full_prompt)
 
@@ -261,9 +329,9 @@ def generate_asset(prompt, output_dir=None, seed=None, resolution=None):
         # Download
         image_bytes = download_image(filename, subfolder, type_)
 
-        # Optional post-process resize
-        if resolution:
-            image_bytes = resize_image(image_bytes, *resolution)
+        # Downscale to target resolution with nearest-neighbor (crisp pixels)
+        if resolution and generation_size:
+            image_bytes = resize_image(image_bytes, resolution[0], resolution[1], palette_colors)
 
         # Save locally
         ts = time.strftime("%Y%m%d_%H%M%S")
@@ -295,8 +363,12 @@ def main():
                         help="Fixed seed for reproducibility")
     parser.add_argument("-r", "--resolution", type=str, default=None,
                         metavar="WxH",
-                        help="Resize output to WxH (e.g. 64x64, 256x128). "
+                        help="Resize output to WxH (e.g. 32x32, 64x32). "
                              "Uses nearest-neighbor scaling for crisp pixels.")
+    parser.add_argument("-p", "--palette", type=int, default=256,
+                        metavar="N",
+                        help="Max colors in the output palette (default: %(default)d). "
+                             "Lower values (32-64) produce a more retro look.")
     parser.add_argument("-v", "--verbose", action="store_true",
                         help="Enable debug logging")
     args = parser.parse_args()
@@ -315,7 +387,8 @@ def main():
             w, h = args.resolution.split("x")
             resolution = (int(w), int(h))
 
-        path = generate_asset(args.prompt, args.output_dir, args.seed, resolution)
+        path = generate_asset(args.prompt, args.output_dir, args.seed, resolution,
+                              palette_colors=args.palette)
         print(f"OK: {path}")
     except Exception as e:
         log.error("Failed: %s", e)

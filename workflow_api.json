@@ -3,7 +3,7 @@
     "inputs": {
       "seed": 337939083900000,
       "steps": 20,
-      "cfg": 7,
+      "cfg": 10,
       "sampler_name": "euler",
       "scheduler": "normal",
       "denoise": 1,
@@ -64,7 +64,7 @@
   },
   "7": {
     "inputs": {
-      "text": "BadDream, UnrealisticDream, 3D, digital render, photorealistic, photograph, realistic texture, blurred, smooth gradients, isometric view, top-down perspective, depth, diagonal lines, perspective, chaotic, noisy, watermark",
+      "text": "BadDream, UnrealisticDream, 3D, digital render, photorealistic, photograph, realistic texture, blurred, smooth gradients, isometric view, top-down perspective, depth, diagonal lines, perspective, chaotic, noisy, watermark, single object, centered subject, isolated character, sprite, outline, border, vignette, dark edges, gradient background, empty space, void",
       "clip": [
         "4",
         1
