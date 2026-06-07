@@ -1,0 +1,263 @@
+{
+  "_meta": {
+    "name": "pixart_character",
+    "description": "Pixel art characters (SDXL + pixel-art LoRA + PixelArt Detector)",
+    "prompt_node": "6",
+    "seed_node": "10",
+    "seed_field": "noise_seed",
+    "latent_node": "5",
+    "prompt_template": "character",
+    "preferred_min": 1024
+  },
+  "4": {
+    "inputs": {
+      "ckpt_name": "SDXL/sd_xl_base_1.0.safetensors"
+    },
+    "class_type": "CheckpointLoaderSimple",
+    "_meta": {
+      "title": "Load Checkpoint - BASE"
+    }
+  },
+  "5": {
+    "inputs": {
+      "width": 1024,
+      "height": 1024,
+      "batch_size": 1
+    },
+    "class_type": "EmptyLatentImage",
+    "_meta": {
+      "title": "Empty Latent Image"
+    }
+  },
+  "6": {
+    "inputs": {
+      "text": "beautiful young girl on the beach, bikini, blue sky, pixelart",
+      "clip": [
+        "49",
+        1
+      ]
+    },
+    "class_type": "CLIPTextEncode",
+    "_meta": {
+      "title": "CLIP Text Encode (Prompt)"
+    }
+  },
+  "7": {
+    "inputs": {
+      "text": "blurry, smooth shading, photorealistic, 3D render, low quality, watermark, text, signature, deformed, ugly, extra limbs, bad anatomy, cartoon, anime style, gradient background, dark edges, vignette",
+      "clip": [
+        "49",
+        1
+      ]
+    },
+    "class_type": "CLIPTextEncode",
+    "_meta": {
+      "title": "CLIP Text Encode (Prompt)"
+    }
+  },
+  "10": {
+    "inputs": {
+      "add_noise": "enable",
+      "noise_seed": 485461415230978,
+      "steps": 20,
+      "cfg": 8,
+      "sampler_name": "euler",
+      "scheduler": "normal",
+      "start_at_step": 0,
+      "end_at_step": 20,
+      "return_with_leftover_noise": "disable",
+      "model": [
+        "49",
+        0
+      ],
+      "positive": [
+        "6",
+        0
+      ],
+      "negative": [
+        "7",
+        0
+      ],
+      "latent_image": [
+        "5",
+        0
+      ]
+    },
+    "class_type": "KSamplerAdvanced",
+    "_meta": {
+      "title": "KSampler (Advanced) - BASE"
+    }
+  },
+  "17": {
+    "inputs": {
+      "samples": [
+        "10",
+        0
+      ],
+      "vae": [
+        "51",
+        0
+      ]
+    },
+    "class_type": "VAEDecode",
+    "_meta": {
+      "title": "VAE Decode"
+    }
+  },
+  "49": {
+    "inputs": {
+      "lora_name": "pixel-art-xl-v1.1.safetensors",
+      "strength_model": 1,
+      "strength_clip": 1,
+      "model": [
+        "4",
+        0
+      ],
+      "clip": [
+        "4",
+        1
+      ]
+    },
+    "class_type": "LoraLoader",
+    "_meta": {
+      "title": "Load LoRA (Model and CLIP)"
+    }
+  },
+  "51": {
+    "inputs": {
+      "vae_name": "sdxl_vae_1.0.safetensors"
+    },
+    "class_type": "VAELoader",
+    "_meta": {
+      "title": "Load VAE"
+    }
+  },
+  "111": {
+    "inputs": {
+      "upscale_method": "nearest-exact",
+      "width": 512,
+      "height": 512,
+      "crop": "disabled",
+      "image": [
+        "118",
+        0
+      ]
+    },
+    "class_type": "ImageScale",
+    "_meta": {
+      "title": "Upscale Image"
+    }
+  },
+  "118": {
+    "inputs": {
+      "reduce_palette": true,
+      "reduce_palette_max_colors": 64,
+      "images": [
+        "17",
+        0
+      ]
+    },
+    "class_type": "PixelArtDetectorToImage",
+    "_meta": {
+      "title": "🕹️PixelArt Detector (Image->)"
+    }
+  },
+  "119": {
+    "inputs": {
+      "filename_prefix": "%date%/PixelArt",
+      "reduce_palette": false,
+      "reduce_palette_max_colors": 128,
+      "webp_mode": "lossy",
+      "compression": 80,
+      "save_jpg": false,
+      "save_exif": true,
+      "resize_w": 1024,
+      "resize_h": 1024,
+      "resize_type": "contain",
+      "images": [
+        "17",
+        0
+      ]
+    },
+    "class_type": "PixelArtDetectorSave",
+    "_meta": {
+      "title": "🕹️PixelArt Detector (+Save)"
+    }
+  },
+  "120": {
+    "inputs": {
+      "palette": "NES",
+      "resize_w": 2,
+      "resize_h": 2,
+      "resize_type": 512,
+      "pixelize": 512,
+      "grid_pixelate_grid_scan_size": false,
+      "reduce_colors_before_palette_swap": 128,
+      "reduce_colors_method": true,
+      "reduce_colors_max_colors": 32,
+      "apply_pixeldetector_max_colors": "OpenCV.kmeans: only when reducing is enabled.\nRANDOM_CENTERS: Fast but doesn't guarantee same labels for the same image.\nPP_CENTERS: Slow but will yield optimum and consistent results for same input image.\nattempts: to run criteria_max_iterations so it gets the best labels. Increasing this value will slow down the runtime a lot, but improves the colors!\n",
+      "image_quantize_reduce_method": "RANDOM_CENTERS",
+      "opencv_settings": 10,
+      "opencv_kmeans_centers": 10,
+      "opencv_kmeans_attempts": "Clean up colors: Iterate and eliminate pixels while there was none left covering less than the 'cleanup_pixels_threshold' of the image.\nOptionally, enable the 'reduce colors' option, which runs before this cleanup. Good cleanup_threshold values: between .01 & .05",
+      "opencv_criteria_max_iterations": false,
+      "pycluster_kmeans_metrics": 0.02,
+      "cleanup": "none",
+      "cleanup_colors": false,
+      "cleanup_pixels_threshold": 0.02,
+      "dither": "none",
+      "images": [
+        "128",
+        0
+      ],
+      "paletteList": [
+        "128",
+        1
+      ]
+    },
+    "class_type": "PixelArtDetectorConverter",
+    "_meta": {
+      "title": "🎨PixelArt Palette Converter"
+    }
+  },
+  "126": {
+    "inputs": {
+      "filename_prefix": "pixel",
+      "images": [
+        "111",
+        0
+      ]
+    },
+    "class_type": "SaveImage",
+    "_meta": {
+      "title": "Save Image"
+    }
+  },
+  "127": {
+    "inputs": {
+      "filename_prefix": "pix",
+      "images": [
+        "120",
+        0
+      ]
+    },
+    "class_type": "SaveImage",
+    "_meta": {
+      "title": "Save Image"
+    }
+  },
+  "128": {
+    "inputs": {
+      "colors": 32,
+      "mode": "Chart",
+      "image": [
+        "17",
+        0
+      ]
+    },
+    "class_type": "PixelArtPaletteGenerator",
+    "_meta": {
+      "title": "🎨PixelArt Palette Generator"
+    }
+  }
+}

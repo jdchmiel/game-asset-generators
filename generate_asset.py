@@ -4,10 +4,15 @@
 Usage as a CLI tool (agent invokes this in a shell):
     python generate_asset.py "pixel art medieval sword"
     python generate_asset.py "dirt texture tile" --output-dir ./assets
+    python generate_asset.py "enemy goblin" -w pixart_character
+
+Always saves the original generation plus resized versions at standard
+pixel-art sizes (16x16, 32x32, 32x64, 64x32, 64x64, 128x128).
 
 Usage as a library:
     from generate_asset import generate_asset
-    path = generate_asset("pixel art medieval sword")
+    paths = generate_asset("pixel art medieval sword")
+    # paths is a list of saved file paths
 """
 
 import argparse
@@ -26,11 +31,41 @@ from PIL import Image
 # Config
 # ---------------------------------------------------------------------------
 COMFYUI_SERVER_ADDRESS = os.environ.get("COMFYUI_ADDRESS", "192.168.1.151:8188")
-WORKFLOW_FILE = os.path.join(os.path.dirname(__file__), "workflow_api.json")
+WORKFLOWS_DIR = os.path.join(os.path.dirname(__file__), "workflows")
 OUTPUT_DIR = "./outputs"
-PROMPT_NODE_ID = "6"          # CLIPTextEncode (positive) node in the workflow
-SEED_NODE_ID = "3"            # KSampler node (to randomize seed)
-LATENT_NODE_ID = "5"          # EmptyLatentImage node (controls generation size)
+DEFAULT_WORKFLOW = "texture_tile"
+
+# Standard pixel-art tile sizes to always generate
+RESOLUTION_PRESETS = [
+    (16, 16),   # Tiny sprites / HUD icons
+    (32, 32),   # Standard tile
+    (32, 64),   # Tall character sprite
+    (64, 32),   # Wide tile / ground texture
+    (64, 64),   # Detailed sprite
+    (128, 128), # Large sprite / UI element
+]
+
+# Prompt templates for different workflow types
+PROMPT_TEMPLATES = {
+    "texture": (
+        "(pixel art:1.3), (seamless tileable texture:1.2), "
+        "{user_prompt}, "
+        "2D side-scroller game level asset, "
+        "horizontal repeating pattern, "
+        "16-bit platformer style, "
+        "crisp macro pixels, clean details, "
+        "uniform composition"
+    ),
+    "character": (
+        "(pixel art:1.3), (game character sprite:1.2), "
+        "{user_prompt}, "
+        "2D side-scroller game character, "
+        "16-bit platformer style, "
+        "crisp macro pixels, clean details, "
+        "front-facing pose, clear silhouette, "
+        "transparent background"
+    ),
+}
 
 logging.basicConfig(
     level=logging.INFO,
@@ -69,6 +104,45 @@ def calc_generation_size(target_w, target_h, preferred_min=512, max_gen=1024):
     gen_w = max(64, gen_w)
     gen_h = max(64, gen_h)
     return (gen_w, gen_h)
+
+
+# ---------------------------------------------------------------------------
+# Workflow management
+# ---------------------------------------------------------------------------
+
+def list_workflows():
+    """Return list of available workflow names (without .json extension)."""
+    if not os.path.isdir(WORKFLOWS_DIR):
+        return []
+    return sorted(f.rsplit(".", 1)[0] for f in os.listdir(WORKFLOWS_DIR)
+                  if f.endswith(".json") and not f.startswith("_"))
+
+
+def load_workflow(name):
+    """Load a workflow by name, return (workflow_dict, meta_dict).
+
+    Raises FileNotFoundError if not found, ValueError if metadata is incomplete.
+    """
+    path = os.path.join(WORKFLOWS_DIR, f"{name}.json")
+    if not os.path.isfile(path):
+        available = ", ".join(list_workflows()) or "(none)"
+        raise FileNotFoundError(
+            f"Workflow '{name}' not found. Available: {available}"
+        )
+
+    with open(path) as f:
+        data = json.load(f)
+
+    meta = data.pop("_meta", {})
+    for key in ("name", "prompt_node", "seed_node"):
+        if key not in meta:
+            raise ValueError(
+                f"Workflow '{name}' is missing '{key}' in _meta. "
+                f"Is this a valid workflow file?"
+            )
+
+    log.info("Loaded workflow '%s': %s", name, meta.get("description", "<no description>"))
+    return data, meta
 
 
 # ---------------------------------------------------------------------------
@@ -212,6 +286,72 @@ def download_image(filename, subfolder, type_):
         return resp.read()
 
 
+def crop_to_subject(image_bytes, padding_pct=0.05):
+    """Crop image to the bounding box of non-background content.
+
+    Detects background color from the 4 corners, finds pixels that differ
+    significantly, crops to that bounding box with a small padding margin.
+
+    Returns cropped image as PNG bytes. If subject fills >80% of frame,
+    returns original unchanged.
+    """
+    img = Image.open(io.BytesIO(image_bytes))
+    if img.mode == "RGBA":
+        img = img.convert("RGB")
+    elif img.mode not in ("RGB",):
+        img = img.convert("RGB")
+
+    import numpy as np
+    arr = np.array(img)
+    h, w = arr.shape[:2]
+
+    # Sample background color from the 4 corners (average of 10px strips)
+    strip = max(1, min(h, w) // 20)
+    corners = np.vstack([
+        arr[:strip, :strip, :].reshape(-1, 3),
+        arr[:strip, -strip:, :].reshape(-1, 3),
+        arr[-strip:, :strip, :].reshape(-1, 3),
+        arr[-strip:, -strip:, :].reshape(-1, 3),
+    ])
+    bg_color = corners.mean(axis=0)
+
+    # Find pixels that differ from background by more than 30/255
+    diff = np.abs(arr.astype(np.int16) - bg_color.astype(np.int16)).max(axis=-1)
+    mask = diff > 30
+
+    rows, cols = np.where(mask)
+    if len(rows) == 0:
+        log.info("Crop: no subject detected, keeping original")
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        return buf.getvalue()
+
+    # Bounding box with padding
+    pad_h = max(1, int(h * padding_pct))
+    pad_w = max(1, int(w * padding_pct))
+    y0 = max(0, rows.min() - pad_h)
+    y1 = min(h, rows.max() + pad_h)
+    x0 = max(0, cols.min() - pad_w)
+    x1 = min(w, cols.max() + pad_w)
+
+    subject_area = (y1 - y0) * (x1 - x0)
+    total_area = h * w
+
+    if subject_area > total_area * 0.8:
+        log.info("Crop: subject fills >80%% of frame, skipping")
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        return buf.getvalue()
+
+    cropped = img.crop((x0, y0, x1, y1))
+    log.info("Crop: %dx%d → %dx%d (%.0f%% of original)",
+             w, h, cropped.width, cropped.height, subject_area / total_area * 100)
+
+    buf = io.BytesIO()
+    cropped.save(buf, format="PNG")
+    return buf.getvalue()
+
+
 def resize_image(image_bytes, target_width, target_height, palette_colors=256):
     """Resize and quantize image_bytes for crisp pixel-art output.
 
@@ -251,63 +391,51 @@ def resize_image(image_bytes, target_width, target_height, palette_colors=256):
 # Main entry point
 # ---------------------------------------------------------------------------
 
-def generate_asset(prompt, output_dir=None, seed=None, resolution=None, palette_colors=256):
-    """Generate a sprite via ComfyUI and save it to disk.
+def generate_asset(prompt, output_dir=None, seed=None,
+                     palette_colors=32, workflow_name=DEFAULT_WORKFLOW):
+    """Generate a sprite via ComfyUI, save original + multiple resized versions.
 
     Args:
         prompt: The asset description (e.g. "pixel art medieval sword").
         output_dir: Where to save the image. Defaults to OUTPUT_DIR.
         seed: Optional fixed seed for reproducibility. None = randomize.
-        resolution: (width, height) tuple to resize the output image.
-                     Uses NEAREST-neighbor scaling for crisp pixel art.
-        palette_colors: Max colors in the quantized palette (default 256, use 32-64 for retro).
+        palette_colors: Max colors in the quantized palette (default 32).
+        workflow_name: Which workflow to use (e.g. "texture_tile", "pixart_character").
 
     Returns:
-        Path to the saved image file.
+        List of paths to all saved image files.
     """
     output_dir = output_dir or OUTPUT_DIR
     os.makedirs(output_dir, exist_ok=True)
 
-    # Load workflow
-    log.info("Loading workflow from %s", WORKFLOW_FILE)
-    with open(WORKFLOW_FILE) as f:
-        workflow = json.load(f)
+    # Load workflow with metadata
+    workflow, meta = load_workflow(workflow_name)
+    prompt_node = meta["prompt_node"]
+    seed_node = meta["seed_node"]
+    seed_field = meta.get("seed_field", "seed")
+    template_name = meta.get("prompt_template", "texture")
+    preferred_min = meta.get("preferred_min", 512)
 
-    # Calculate generation size and set latent dimensions
-    generation_size = None
-    if resolution:
-        generation_size = calc_generation_size(resolution[0], resolution[1])
-        workflow[LATENT_NODE_ID]["inputs"]["width"] = generation_size[0]
-        workflow[LATENT_NODE_ID]["inputs"]["height"] = generation_size[1]
-        log.info("Target %sx%s → generating at %sx%s",
-                  resolution[0], resolution[1], generation_size[0], generation_size[1])
-    else:
-        log.info("Generating at workflow default size")
+    # Set latent dimensions to a square based on preferred_min (SDXL=1024, SD1.5=512)
+    latent_node = meta.get("latent_node")
+    if latent_node:
+        workflow[latent_node]["inputs"]["width"] = preferred_min
+        workflow[latent_node]["inputs"]["height"] = preferred_min
+        log.info("Generating at %sx%s (preferred_min=%s)", preferred_min, preferred_min, preferred_min)
 
-    # Inject prompt into the positive CLIP node
-    # Prompt template optimized for tileable sidescroll textures.
-    # The workflow uses SeamlessTile + MakeCircularVAE (x_only), so the
-    # prompt cues the model toward a continuous texture rather than a
-    # single centered object.
-    full_prompt = (
-        f"(pixel art:1.3), (seamless tileable texture:1.2), "
-        f"{prompt}, "
-        f"2D side-scroller game level asset, "
-        f"horizontal repeating pattern, "
-        f"16-bit platformer style, "
-        f"crisp macro pixels, clean details, "
-        f"uniform composition"
-    )
-    workflow[PROMPT_NODE_ID]["inputs"]["text"] = full_prompt
+    # Build prompt from template
+    template = PROMPT_TEMPLATES.get(template_name, PROMPT_TEMPLATES["texture"])
+    full_prompt = template.format(user_prompt=prompt)
+    workflow[prompt_node]["inputs"]["text"] = full_prompt
     log.info("Positive prompt: %r", full_prompt)
 
-    # Optionally set a fixed seed, or randomize
-    sampler = workflow.get(SEED_NODE_ID, {})
+    # Set seed (supports both 'seed' and 'noise_seed' for KSamplerAdvanced)
+    sampler = workflow.get(seed_node, {})
     if seed is not None:
-        sampler["inputs"]["seed"] = seed
+        sampler["inputs"][seed_field] = seed
     else:
-        sampler["inputs"]["seed"] = int.from_bytes(os.urandom(4), "big")
-    log.info("Seed: %s", sampler["inputs"]["seed"])
+        sampler["inputs"][seed_field] = int.from_bytes(os.urandom(4), "big")
+    log.info("Seed: %s (%s)", sampler["inputs"][seed_field], seed_field)
 
     client_id = str(uuid.uuid4())
 
@@ -326,23 +454,38 @@ def generate_asset(prompt, output_dir=None, seed=None, resolution=None, palette_
         if not filename:
             raise RuntimeError("No image found in ComfyUI history")
 
-        # Download
+        # Download raw generation
         image_bytes = download_image(filename, subfolder, type_)
 
-        # Downscale to target resolution with nearest-neighbor (crisp pixels)
-        if resolution and generation_size:
-            image_bytes = resize_image(image_bytes, resolution[0], resolution[1], palette_colors)
-
-        # Save locally
+        # Save original (raw ComfyUI output)
         ts = time.strftime("%Y%m%d_%H%M%S")
-        safe_prompt = prompt.replace(" ", "_")[:40]
-        out_name = f"{ts}_{safe_prompt}.png"
-        out_path = os.path.join(output_dir, out_name)
-        with open(out_path, "wb") as f:
+        safe_prompt = prompt.replace(" ", "_").replace(",", "_")[:50]
+        original_name = f"{ts}_{safe_prompt}_original.png"
+        original_path = os.path.join(output_dir, original_name)
+        with open(original_path, "wb") as f:
             f.write(image_bytes)
+        log.info("Saved original: %s (%d bytes)", original_path, len(image_bytes))
 
-        log.info("Saved %s  (%d bytes)", out_path, len(image_bytes))
-        return out_path
+        # Crop to subject (removes empty background)
+        cropped_bytes = crop_to_subject(image_bytes)
+        cropped_name = f"{ts}_{safe_prompt}_cropped.png"
+        cropped_path = os.path.join(output_dir, cropped_name)
+        with open(cropped_path, "wb") as f:
+            f.write(cropped_bytes)
+        log.info("Saved cropped: %s (%d bytes)", cropped_path, len(cropped_bytes))
+
+        # Generate all standard pixel-art sizes from cropped image
+        paths = [original_path, cropped_path]
+        for w, h in RESOLUTION_PRESETS:
+            resized = resize_image(cropped_bytes, w, h, palette_colors)
+            out_name = f"{ts}_{safe_prompt}_{w}x{h}.png"
+            out_path = os.path.join(output_dir, out_name)
+            with open(out_path, "wb") as f:
+                f.write(resized)
+            log.info("Saved %sx%s: %s (%d bytes)", w, h, out_path, len(resized))
+            paths.append(out_path)
+
+        return paths
 
     finally:
         ws.close()
@@ -353,22 +496,28 @@ def generate_asset(prompt, output_dir=None, seed=None, resolution=None, palette_
 # ---------------------------------------------------------------------------
 
 def main():
+    available = list_workflows()
     parser = argparse.ArgumentParser(
         description="Generate a game sprite via ComfyUI.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            f"\nAvailable workflows ({DEFAULT_WORKFLOW} is default):\n"
+            + "".join(f"  {w:<20s} {load_workflow(w)[1].get('description', '')}\n"
+                      for w in available)
+        )
     )
     parser.add_argument("prompt", help="Asset description, e.g. 'pixel art sword'")
+    parser.add_argument("-w", "--workflow", default=DEFAULT_WORKFLOW,
+                        help=f"Workflow to use (default: %(default)s). "
+                             f"Available: {', '.join(available)}")
     parser.add_argument("-o", "--output-dir", default=OUTPUT_DIR,
                         help="Output directory (default: %(default)s)")
     parser.add_argument("-s", "--seed", type=int, default=None,
                         help="Fixed seed for reproducibility")
-    parser.add_argument("-r", "--resolution", type=str, default=None,
-                        metavar="WxH",
-                        help="Resize output to WxH (e.g. 32x32, 64x32). "
-                             "Uses nearest-neighbor scaling for crisp pixels.")
-    parser.add_argument("-p", "--palette", type=int, default=256,
+    parser.add_argument("-p", "--palette", type=int, default=32,
                         metavar="N",
                         help="Max colors in the output palette (default: %(default)d). "
-                             "Lower values (32-64) produce a more retro look.")
+                             "Lower values (16-48) produce a more retro look.")
     parser.add_argument("-v", "--verbose", action="store_true",
                         help="Enable debug logging")
     args = parser.parse_args()
@@ -377,19 +526,11 @@ def main():
         logging.getLogger().setLevel(logging.DEBUG)
 
     try:
-        # Parse resolution
-        resolution = None
-        if args.resolution:
-            if "x" not in args.resolution:
-                print("Error: resolution must be in WxH format (e.g. 64x64)",
-                      file=sys.stderr)
-                sys.exit(1)
-            w, h = args.resolution.split("x")
-            resolution = (int(w), int(h))
-
-        path = generate_asset(args.prompt, args.output_dir, args.seed, resolution,
-                              palette_colors=args.palette)
-        print(f"OK: {path}")
+        paths = generate_asset(args.prompt, args.output_dir, args.seed,
+                               palette_colors=args.palette, workflow_name=args.workflow)
+        print(f"\nOK: Generated {len(paths)} files:")
+        for p in paths:
+            print(f"  {p}")
     except Exception as e:
         log.error("Failed: %s", e)
         sys.exit(1)

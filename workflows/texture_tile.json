@@ -1,4 +1,13 @@
 {
+  "_meta": {
+    "name": "texture_tile",
+    "description": "Tileable sidescroll textures (SD1.5 DreamShaper + SeamlessTile)",
+    "prompt_node": "6",
+    "seed_node": "3",
+    "latent_node": "5",
+    "prompt_template": "texture",
+    "default_resolution": null
+  },
   "3": {
     "inputs": {
       "seed": 337939083900000,
@@ -51,7 +60,7 @@
   },
   "6": {
     "inputs": {
-      "text": "(pixel art:1.3), 2D side-scroller game asset, seamless tileable dirt texture, ground block cross-section, retro 16-bit platformer style, brown soil with small rock patches, flat solid top walking surface, crisp macro pixels, clean details, video game sprite asset",
+      "text": "placeholder",
       "clip": [
         "4",
         1
