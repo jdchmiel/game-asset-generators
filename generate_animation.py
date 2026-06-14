@@ -551,6 +551,7 @@ def generate_animation(
     control_strength: float = 0.8,
     facing: str = "right",
     generate_base: bool = False,
+    export_godot: bool = False,
 ) -> dict[str, list[str]]:
     """Generate animation frames for a character.
 
@@ -565,6 +566,7 @@ def generate_animation(
         control_strength: ControlNet strength
         facing: "right" or "left"
         generate_base: If True and no base_image_path, generate one first
+        export_godot: If True, write animations.json metadata for Godot
 
     Returns:
         Dict mapping action name to list of output file paths.
@@ -707,6 +709,12 @@ def generate_animation(
             log.info("Generated sprite sheet: %s (%d frames, %dx%d)",
                       sheet_path, len(frames), total_width, max_height)
 
+    # Export Godot metadata if requested
+    if export_godot:
+        from godot_export import export_godot_metadata
+        json_path = export_godot_metadata(str(base_output))
+        log.info("Godot metadata written: %s", json_path)
+
     return results
 
 
@@ -742,6 +750,8 @@ def main():
                         help="img2img denoise level (0.3-0.6)")
     parser.add_argument("--control-strength", type=float, default=0.8,
                         help="ControlNet strength (0.5-1.0)")
+    parser.add_argument("--export-godot", action="store_true",
+                        help="Generate animations.json metadata for Godot 4.x")
     parser.add_argument("-v", "--verbose", action="store_true",
                         help="Enable debug logging")
 
@@ -764,6 +774,7 @@ def main():
             control_strength=args.control_strength,
             facing=args.facing,
             generate_base=args.generate_base,
+            export_godot=args.export_godot,
         )
         print(f"\nOK: Generated animation frames:")
         for action, paths in results.items():
