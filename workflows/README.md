@@ -34,8 +34,22 @@ Each workflow file is a standard ComfyUI API-format workflow with a top-level `_
 | `seed_node` | yes | - | Node ID of the sampler (`KSampler` or `KSamplerAdvanced`) |
 | `seed_field` | no | `"seed"` | Use `"noise_seed"` for `KSamplerAdvanced` |
 | `latent_node` | no | - | Node ID of `EmptyLatentImage` (for resolution overrides) |
-| `prompt_template` | no | `"texture"` | Which prompt template to use |
+| `prompt_template` | no | `"texture"` | Which prompt template to use (`"texture"`, `"character"`, `"animation"`) |
 | `preferred_min` | no | `512` | Min gen size: `512` for SD1.5, `1024` for SDXL |
+
+### Animation workflow `_meta` fields
+
+Workflows used by `generate_animation.py` have additional `_meta` fields:
+
+| Field | Required | Default | Description |
+|-------|----------|---------|-------------|
+| `mode` | yes | - | `"animation"` — marks as animation workflow |
+| `denoise` | no | `0.45` | img2img denoise level |
+| `controlnet_strength` | no | `0.8` | ControlNet OpenPose strength |
+| `controlnet_node` | yes | - | Node ID of `ControlNetApply` |
+| `controlnet_model_node` | yes | - | Node ID of `ControlNetLoader` |
+| `image_encode_node` | yes | - | Node ID of base image `LoadImage` |
+| `vae_node` | yes | - | Node ID of `VAELoader` |
 
 ## Adding a new workflow
 
@@ -58,3 +72,29 @@ Each workflow file is a standard ComfyUI API-format workflow with a top-level `_
 |----------|-------|----------|
 | `texture_tile` | DreamShaper 8 (SD1.5) | Seamless x-tiling ground/background textures |
 | `pixart_character` | SDXL + pixel-art LoRA | Pixel art characters and enemies |
+| `controlnet_animation` | DreamShaper 8 (SD1.5) + ControlNet OpenPose | img2img animation frames with pose control |
+
+## Animation workflows
+
+The `controlnet_animation` workflow is used by `generate_animation.py` to generate animation frames.
+
+### How it works
+1. A base character image is loaded (from `generate_asset.py` output)
+2. A pose skeleton image is rendered by `pose_library.py`
+3. The workflow runs img2img with ControlNet OpenPose to generate each frame
+4. Output frames are post-processed (crop, resize, quantize) and assembled into sprite sheets
+
+### Required models on ComfyUI server
+- `DreamShaper_8.safetensors` (SD1.5 checkpoint)
+- `control_v11p_sd15_openpose_fp16.safetensors` (ControlNet OpenPose)
+- `comfyui_controlnet_aux` custom node (for DWPreprocessor)
+
+### _meta extensions for animation
+In addition to the standard `_meta` fields, animation workflows support:
+| Field | Required | Default | Description |
+|-------|----------|---------|-------------|
+| `mode` | no | `"image"` | Set to `"animation"` for animation workflows |
+| `denoise` | no | `0.45` | img2img denoise level |
+| `controlnet_strength` | no | `0.8` | ControlNet influence strength |
+| `controlnet_node` | no | - | Node ID of ControlNetApply |
+| `controlnet_model_node` | no | - | Node ID of ControlNetLoader |

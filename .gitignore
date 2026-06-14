@@ -11,6 +11,7 @@ wheels/
 
 # Generated assets
 outputs/
+pose_previews/
 
 # Beads / Dolt files (added by bd init)
 .dolt/

@@ -65,6 +65,14 @@ PROMPT_TEMPLATES = {
         "front-facing pose, clear silhouette, "
         "transparent background"
     ),
+    "animation": (
+        "(pixel art:1.3), (game character sprite:1.2), "
+        "{user_prompt}, "
+        "same character, same outfit, same style, "
+        "dynamic pose, 2D side-scroller game character, "
+        "16-bit platformer style, crisp macro pixels, clean details, "
+        "clear silhouette, transparent background"
+    ),
 }
 
 logging.basicConfig(
