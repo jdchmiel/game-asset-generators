@@ -5,9 +5,27 @@ The server runs on a remote machine and is accessed via HTTP/WebSocket by the pr
 
 **Target server specs:** 10GB VRAM (NVIDIA), 16GB RAM, 50GB+ disk space.
 
+## Quick Start (Automated)
+
+```bash
+# Run on the server machine:
+bash scripts/setup_comfyui_server.sh
+
+# Pipe over SSH:
+curl -sL <url-to-script> | ssh user@192.168.1.151 'bash -s -- --firewall'
+
+# Dry run (preview without executing):
+bash scripts/setup_comfyui_server.sh --dry-run
+
+# Verify after setup:
+bash scripts/verify_comfyui_server.sh --address 192.168.1.151:8188
+```
+
+See [scripts/setup_comfyui_server.sh](../scripts/setup_comfyui_server.sh) for all flags.
+
 ---
 
-## 1. Install ComfyUI
+## Manual Setup
 
 ```bash
 # SSH into the remote server

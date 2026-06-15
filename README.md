@@ -32,9 +32,18 @@ python generate_animation.py "medieval knight" --generate-base --export-godot
 
 This tool connects to a ComfyUI server over HTTP/WebSocket. The default address is `192.168.1.151:8188`. Override with `COMFYUI_ADDRESS`.
 
-### Setting up a new ComfyUI server (step-by-step)
+### Setting up a new ComfyUI server
 
-Full guide: **[docs/comfyui-setup.md](docs/comfyui-setup.md)**
+**Automated** (recommended):
+```bash
+# On the server machine:
+bash scripts/setup_comfyui_server.sh
+
+# Over SSH:
+ssh user@192.168.1.151 'bash -s -- --firewall' < scripts/setup_comfyui_server.sh
+```
+
+**Manual step-by-step:** [docs/comfyui-setup.md](docs/comfyui-setup.md)
 
 Quick checklist for a bare Ubuntu machine with an NVIDIA GPU:
 
@@ -237,6 +246,9 @@ generate_asset.py        - Texture/character generation
 generate_animation.py    - Animation frame generation via ControlNet
 pose_library.py          - OpenPose skeleton definitions and rendering
 godot_export.py          - animations.json metadata generator
+scripts/
+  setup_comfyui_server.sh   - Automated ComfyUI server installation
+  verify_comfyui_server.sh  - Server health check / model verification
 workflows/               - ComfyUI workflow JSON files
   texture_tile.json      - SD1.5 + SeamlessTile workflow
   pixart_character.json  - SDXL + Pixel Art XL LoRA workflow
