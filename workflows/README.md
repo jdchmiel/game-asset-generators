@@ -73,6 +73,7 @@ Workflows used by `generate_animation.py` have additional `_meta` fields:
 | `texture_tile` | DreamShaper 8 (SD1.5) | Seamless x-tiling ground/background textures |
 | `pixart_character` | SDXL + pixel-art LoRA | Pixel art characters and enemies |
 | `controlnet_animation` | DreamShaper 8 (SD1.5) + ControlNet OpenPose | img2img animation frames with pose control |
+| `hunyuanvideo_i2v` | HunyuanVideo 1.5 (GGUF Q4) | Image-to-video animation via diffusion |
 
 ## Animation workflows
 
@@ -98,3 +99,37 @@ In addition to the standard `_meta` fields, animation workflows support:
 | `controlnet_strength` | no | `0.8` | ControlNet influence strength |
 | `controlnet_node` | no | - | Node ID of ControlNetApply |
 | `controlnet_model_node` | no | - | Node ID of ControlNetLoader |
+
+### Video workflow `_meta` fields
+
+Workflows used by `generate_video.py` have additional `_meta` fields:
+
+| Field | Required | Default | Description |
+|-------|----------|---------|-------------|
+| `mode` | yes | - | `"video"` — marks as video workflow |
+| `image_node` | yes | - | Node ID of `LoadImage` for base frame |
+| `frame_node` | yes | - | Node ID of `EmptyHunyuanLatentVideo` (to set frame count) |
+| `default_frames` | no | `49` | Default number of frames |
+| `default_fps` | no | `24` | Default frames per second |
+| `default_steps` | no | `20` | Default sampler steps |
+| `default_cfg` | no | `7.0` | Default guidance scale |
+
+## Video workflows
+
+The `hunyuanvideo_i2v` workflow is used by `generate_video.py` to generate short video clips from a base image + motion prompt.
+
+### How it works
+1. A base image is loaded (from `generate_asset.py` output or a photo)
+2. A motion prompt describes the desired movement
+3. The workflow runs image-to-video with HunyuanVideo 1.5 (GGUF Q4-quantized)
+4. Output frames are post-processed (crop, resize, quantize) and assembled into sprite sheets
+
+### Required models on ComfyUI server
+- `hunyuanvideo1.5_480p_i2v_cfg_distilled-Q4_K_M.gguf` (GGUF model, ~4.7GB)
+- `clip_l.safetensors` + `llava_llama3_fp8_scaled.safetensors` (text encoders)
+- `hunyuan_video_vae_bf16.safetensors` (VAE)
+- `llava_llama3_vision.safetensors` (CLIP vision)
+- `ComfyUI-GGUF` custom node (for UNetLoaderGGUF)
+
+### VRAM note
+The Q4 GGUF model fits in 10GB VRAM (~8-10GB with CPU offloading). Never queue HunyuanVideo alongside SD1.5 or SDXL workflows.

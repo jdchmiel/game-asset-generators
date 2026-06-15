@@ -1,0 +1,145 @@
+{
+  "_meta": {
+    "name": "hunyuanvideo_i2v",
+    "description": "HunyuanVideo 1.5 image-to-video (GGUF Q4, 480p) — generates short video clips from a base image + motion prompt",
+    "prompt_node": "6",
+    "negative_prompt_node": "7",
+    "seed_node": "10",
+    "seed_field": "seed",
+    "image_node": "4",
+    "mode": "video",
+    "frame_node": "9",
+    "default_frames": 49,
+    "default_fps": 24,
+    "default_steps": 20,
+    "default_cfg": 7.0
+  },
+  "1": {
+    "inputs": {
+      "clip_name1": "clip_l.safetensors",
+      "clip_name2": "llava_llama3_fp8_scaled.safetensors"
+    },
+    "class_type": "DualCLIPLoader",
+    "_meta": {
+      "title": "Dual CLIP Loader"
+    }
+  },
+  "2": {
+    "inputs": {
+      "unet_name": "hunyuanvideo1.5_480p_i2v_cfg_distilled-Q4_K_M.gguf",
+      "quantize_model": "fp8"
+    },
+    "class_type": "UNetLoaderGGUF",
+    "_meta": {
+      "title": "Load Diffusion Model (GGUF)"
+    }
+  },
+  "3": {
+    "inputs": {
+      "vae_name": "hunyuan_video_vae_bf16.safetensors"
+    },
+    "class_type": "VAELoader",
+    "_meta": {
+      "title": "Load VAE"
+    }
+  },
+  "4": {
+    "inputs": {
+      "image": "url"
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "Load Input Image"
+    }
+  },
+  "5": {
+    "inputs": {
+      "clip_name": "llava_llama3_vision.safetensors"
+    },
+    "class_type": "CLIPVisionLoader",
+    "_meta": {
+      "title": "Load CLIP Vision"
+    }
+  },
+  "6": {
+    "inputs": {
+      "text": "character walking forward, smooth motion, pixel art style",
+      "clip": ["1", 0],
+      "text_encoder": ["1", 1]
+    },
+    "class_type": "CLIPTextEncode",
+    "_meta": {
+      "title": "CLIP Text Encode (Positive)"
+    }
+  },
+  "7": {
+    "inputs": {
+      "text": "worst quality, low quality, blurry, distorted, deformed, ugly, extra limbs, bad anatomy, watermark, text, signature, jittery, flickering",
+      "clip": ["1", 0],
+      "text_encoder": ["1", 1]
+    },
+    "class_type": "CLIPTextEncode",
+    "_meta": {
+      "title": "CLIP Text Encode (Negative)"
+    }
+  },
+  "8": {
+    "inputs": {
+      "image": ["4", 0],
+      "clip_vision": ["5", 0]
+    },
+    "class_type": "CLIPVisionEncode",
+    "_meta": {
+      "title": "CLIP Vision Encode"
+    }
+  },
+  "9": {
+    "inputs": {
+      "width": 848,
+      "height": 480,
+      "length": 49
+    },
+    "class_type": "EmptyHunyuanLatentVideo",
+    "_meta": {
+      "title": "Empty Hunyuan Latent Video"
+    }
+  },
+  "10": {
+    "inputs": {
+      "seed": 42,
+      "steps": 20,
+      "cfg": 7,
+      "sampler_name": "euler",
+      "scheduler": "normal",
+      "denoise": 1,
+      "model": ["2", 0],
+      "positive": ["6", 0],
+      "negative": ["7", 0],
+      "latent_image": ["9", 0]
+    },
+    "class_type": "KSampler",
+    "_meta": {
+      "title": "KSampler"
+    }
+  },
+  "11": {
+    "inputs": {
+      "samples": ["10", 0],
+      "vae": ["3", 0]
+    },
+    "class_type": "VAEDecode",
+    "_meta": {
+      "title": "VAE Decode"
+    }
+  },
+  "12": {
+    "inputs": {
+      "filename_prefix": "hunyuanvideo",
+      "images": ["11", 0]
+    },
+    "class_type": "SaveImage",
+    "_meta": {
+      "title": "Save Image"
+    }
+  }
+}

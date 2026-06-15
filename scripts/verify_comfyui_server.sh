@@ -20,12 +20,14 @@ NC='\033[0m'
 
 COMFYUI_ADDRESS="${COMFYUI_ADDRESS:-192.168.1.151:8188}"
 QUICK=false
+CHECK_HUNYUANVIDEO=false
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --address) COMFYUI_ADDRESS="$2"; shift 2 ;;
-        --quick)   QUICK=true; shift ;;
-        --help|-h) echo "Usage: $0 [--address HOST:PORT] [--quick]"; exit 0 ;;
+        --address)        COMFYUI_ADDRESS="$2"; shift 2 ;;
+        --quick)          QUICK=true; shift ;;
+        --hunyuanvideo)   CHECK_HUNYUANVIDEO=true; shift ;;
+        --help|-h)        echo "Usage: $0 [--address HOST:PORT] [--quick] [--hunyuanvideo]"; exit 0 ;;
         *) shift ;;
     esac
 done
@@ -78,6 +80,21 @@ check "SDXL VAE" "curl -sf '${BASE}/object_info/VAELoader' | grep -q 'sdxl_vae_1
 # 7. Custom nodes
 check "DWPreprocessor (ControlNet-Aux)" "curl -sf '${BASE}/object_info/DWPreprocessor'"
 check "SeamlessTile node" "curl -sf '${BASE}/object_info/SeamlessTile'"
+
+# 8. HunyuanVideo (optional)
+if [[ "$CHECK_HUNYUANVIDEO" == true ]]; then
+    echo ""
+    echo "HunyuanVideo checks:"
+    echo "----------------------------------------"
+    check "UNetLoaderGGUF (ComfyUI-GGUF)" "curl -sf '${BASE}/object_info/UNetLoaderGGUF'"
+    check "DualCLIPLoader node" "curl -sf '${BASE}/object_info/DualCLIPLoader'"
+    check "CLIPVisionLoader node" "curl -sf '${BASE}/object_info/CLIPVisionLoader'"
+    check "EmptyHunyuanLatentVideo node" "curl -sf '${BASE}/object_info/EmptyHunyuanLatentVideo'"
+    check "HunyuanVideo GGUF model" "curl -sf '${BASE}/object_info/UNetLoaderGGUF' | grep -q 'hunyuanvideo1.5'"
+    check "HunyuanVideo VAE" "curl -sf '${BASE}/object_info/VAELoader' | grep -q 'hunyuan_video_vae'"
+    check "CLIP L encoder" "curl -sf '${BASE}/object_info/DualCLIPLoader' | grep -q 'clip_l'"
+    check "CLIP Vision model" "curl -sf '${BASE}/object_info/CLIPVisionLoader' | grep -q 'llava_llama3_vision'"
+fi
 
 echo -e "\n----------------------------------------"
 echo -e "Result: ${GREEN}${PASS} passed${NC}, ${RED}${FAIL} failed${NC} out of ${TOTAL} checks"

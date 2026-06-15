@@ -7,6 +7,7 @@ Pixel art asset generator for 2D sidescroller games. Sends workflows to a remote
 - **Textures** -- seamless tileable ground/wall/background layers (SD1.5 + SeamlessTile)
 - **Characters** -- pixel art character sprites in multiple sizes (SDXL + Pixel Art XL LoRA)
 - **Animations** -- frame-by-frame character animations driven by ControlNet OpenPose
+- **Video** -- image-to-video animation via HunyuanVideo 1.5 (GGUF-quantized, fits 10GB VRAM)
 - **Godot export** -- `animations.json` metadata for direct import into Godot 4.x projects
 
 ## Quick start
@@ -26,6 +27,9 @@ python generate_animation.py "medieval knight" --generate-base --actions walk,id
 
 # Generate animations with Godot metadata
 python generate_animation.py "medieval knight" --generate-base --export-godot
+
+# Generate video from a character image
+python generate_video.py "character walking forward" --base-image outputs/knight_original.png
 ```
 
 ## ComfyUI Server Setup
@@ -115,8 +119,9 @@ python generate_asset.py "test texture" -w texture_tile
 |----------|--------------|------|
 | Texture / Animation | SD1.5 + ControlNet | ~5-6 GB |
 | Character | SDXL + LoRA + VAE | ~8-9 GB |
+| Video | HunyuanVideo 1.5 (GGUF Q4) | ~8-10 GB |
 
-**Never queue SD1.5 and SDXL workflows simultaneously** -- they will OOM on a 10GB card. ComfyUI unloads models between prompts, so sequential calls are fine.
+**Never queue SD1.5 and SDXL workflows simultaneously** -- they will OOM on a 10GB card. ComfyUI unloads models between prompts, so sequential calls are fine. Same applies to HunyuanVideo — never queue video and SD workflows at the same time.
 
 ### Running as a service (optional)
 
@@ -149,6 +154,21 @@ python generate_animation.py "knight warrior" --base-image outputs/knight_origin
 # With Godot export
 python generate_animation.py "knight warrior" --generate-base --export-godot
 ```
+
+### Video generation
+
+```bash
+# Generate video from a character image
+python generate_video.py "character walking forward, smooth motion" --base-image outputs/knight_original.png
+
+# With motion template
+python generate_video.py "character idle, breathing" --base-image outputs/knight_original.png --template idle
+
+# Custom frame count and FPS
+python generate_video.py "character jumping" --base-image outputs/knight_original.png --frames 49 --fps 24
+```
+
+Video generation uses HunyuanVideo 1.5 I2V (GGUF Q4-quantized). Requires `--with-hunyuanvideo` during server setup. See [scripts/setup_comfyui_server.sh](scripts/setup_comfyui_server.sh) for install flags.
 
 All outputs are saved in timestamped directories under `outputs/`:
 ```
@@ -205,6 +225,22 @@ usage: python godot_export.py output_dir
 Generates animations.json for a timestamped output directory.
 ```
 
+**generate_video.py**
+```
+usage: python generate_video.py [-h] [--base-image PATH] [--template TPL]
+        [--frames N] [--fps N] [--steps N] [--cfg CFG]
+        [-o OUTPUT_DIR] [-s SEED] [-w WORKFLOW] [-v] prompt
+
+options:
+  --base-image          Path to base character/image frame
+  --template            Motion template: walk, idle, attack, jump, custom
+  --frames              Number of frames (default: 49)
+  --fps                 Frames per second (default: 24)
+  --steps               Sampler steps (default: 20)
+  --cfg                 Guidance scale (default: 7.0)
+  -w, --workflow        Workflow name (default: hunyuanvideo_i2v)
+```
+
 ## Architecture
 
 ```
@@ -244,6 +280,7 @@ Generates animations.json for a timestamped output directory.
 ```
 generate_asset.py        - Texture/character generation
 generate_animation.py    - Animation frame generation via ControlNet
+generate_video.py        - Video generation via HunyuanVideo I2V
 pose_library.py          - OpenPose skeleton definitions and rendering
 godot_export.py          - animations.json metadata generator
 scripts/
@@ -253,6 +290,7 @@ workflows/               - ComfyUI workflow JSON files
   texture_tile.json      - SD1.5 + SeamlessTile workflow
   pixart_character.json  - SDXL + Pixel Art XL LoRA workflow
   controlnet_animation.json - SD1.5 + ControlNet OpenPose workflow
+  hunyuanvideo_i2v.json  - HunyuanVideo 1.5 image-to-video (GGUF Q4)
 docs/
   comfyui-setup.md       - ComfyUI server installation guide
   godot-integration.md   - Godot 4.x import guide with GDScript loaders

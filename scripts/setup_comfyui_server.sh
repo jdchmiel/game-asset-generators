@@ -18,6 +18,7 @@
 #   --dry-run         Preview actions without executing
 #   --comfyui-dir X   Custom install directory (default: ~/ComfyUI)
 #   --cuda-version X  CUDA toolkit version (default: cu121)
+#   --with-hunyuanvideo  Also install HunyuanVideo 1.5 I2V models (+~20GB)
 
 set -euo pipefail
 
@@ -41,6 +42,7 @@ INSTALL_FIREWALL=false
 SKIP_MODELS=false
 SKIP_SERVICE=false
 DRY_RUN=false
+WITH_HUNYUANVIDEO=false
 
 # --- Parse args ---
 while [[ $# -gt 0 ]]; do
@@ -51,6 +53,7 @@ while [[ $# -gt 0 ]]; do
         --dry-run)      DRY_RUN=true; shift ;;
         --comfyui-dir)  COMFYUI_DIR="$2"; shift 2 ;;
         --cuda-version) CUDA_VERSION="$2"; shift 2 ;;
+        --with-hunyuanvideo) WITH_HUNYUANVIDEO=true; shift ;;
         --help|-h)
             sed -n '1,30p' "$0" | grep '^#' | sed 's/^# \?//' | tail -n +2
             exit 0
@@ -175,6 +178,18 @@ else
     warn "ControlNet-Aux requirements.txt not found, skipping"
 fi
 
+# ComfyUI-GGUF (needed for HunyuanVideo)
+if [[ "$WITH_HUNYUANVIDEO" == true ]]; then
+    gguf_dir="${COMFYUI_DIR}/custom_nodes/ComfyUI-GGUF"
+    if [[ -d "$gguf_dir" ]]; then
+        info "Updating ComfyUI-GGUF..."
+        run git -C "$gguf_dir" pull || true
+    else
+        info "Cloning ComfyUI-GGUF..."
+        run git clone "https://github.com/city96/ComfyUI-GGUF.git" "$gguf_dir"
+    fi
+fi
+
 # --- 5. Download models ---
 step "5/7 — Download models"
 
@@ -235,6 +250,39 @@ else
     hf_download "linamei/mitrick-arl-pixel-art-xl" \
         "pixel-art-xl-v1.1.safetensors" \
         "${COMFYUI_DIR}/models/loras"
+
+    # HunyuanVideo 1.5 I2V models (optional)
+    if [[ "$WITH_HUNYUANVIDEO" == true ]]; then
+        info "--- HunyuanVideo 1.5 I2V models ---"
+
+        mkdir -p "${COMFYUI_DIR}/models/diffusion"
+        mkdir -p "${COMFYUI_DIR}/models/clip"
+        mkdir -p "${COMFYUI_DIR}/models/clip_vision"
+
+        # Text encoders
+        hf_download "Comfy-Org/HunyuanVideo_repackaged" \
+            "clip_l.safetensors" \
+            "${COMFYUI_DIR}/models/clip"
+
+        hf_download "Comfy-Org/HunyuanVideo_repackaged" \
+            "llava_llama3_fp8_scaled.safetensors" \
+            "${COMFYUI_DIR}/models/clip"
+
+        # VAE
+        hf_download "Kijai/HunyuanVideo_comfy" \
+            "hunyuan_video_vae_bf16.safetensors" \
+            "${COMFYUI_DIR}/models/vae"
+
+        # CLIP vision
+        hf_download "Comfy-Org/HunyuanVideo_repackaged" \
+            "llava_llama3_vision.safetensors" \
+            "${COMFYUI_DIR}/models/clip_vision"
+
+        # GGUF model (Q4_K_M distilled, ~4.7GB)
+        hf_download "jayn7/HunyuanVideo-1.5_I2V_480p-GGUF" \
+            "hunyuanvideo1.5_480p_i2v_cfg_distilled-Q4_K_M.gguf" \
+            "${COMFYUI_DIR}/models/diffusion"
+    fi
 fi
 
 # --- 6. Firewall ---
@@ -318,6 +366,21 @@ ${YELLOW}Model layout:${NC}
   ${COMFYUI_DIR}/models/controlnet/control_v11p_sd15_openpose_fp16.safetensors
   ${COMFYUI_DIR}/models/loras/pixel-art-xl-v1.1.safetensors
   ${COMFYUI_DIR}/models/vae/sdxl_vae_1.0.safetensors
+SUMMARY
+
+if [[ "$WITH_HUNYUANVIDEO" == true ]]; then
+    cat <<HV_SUMMARY
+
+${YELLOW}HunyuanVideo models:${NC}
+  ${COMFYUI_DIR}/models/clip/clip_l.safetensors
+  ${COMFYUI_DIR}/models/clip/llava_llama3_fp8_scaled.safetensors
+  ${COMFYUI_DIR}/models/vae/hunyuan_video_vae_bf16.safetensors
+  ${COMFYUI_DIR}/models/clip_vision/llava_llama3_vision.safetensors
+  ${COMFYUI_DIR}/models/diffusion/hunyuanvideo1.5_480p_i2v_cfg_distilled-Q4_K_M.gguf
+HV_SUMMARY
+fi
+
+cat <<SUMMARY
 
 ${YELLOW}Next steps:${NC}
 
@@ -339,7 +402,11 @@ ${YELLOW}Next steps:${NC}
 
 ${YELLOW}VRAM warning:${NC}
   Never queue SD1.5 and SDXL workflows simultaneously.
-  ComfyUI unloads models between prompts, so sequential calls are safe.
-
-${GREEN}=========================================${NC}
 SUMMARY
+
+if [[ "$WITH_HUNYUANVIDEO" == true ]]; then
+    echo "  Never queue HunyuanVideo and SD workflows simultaneously (Q4 GGUF uses ~8-10GB VRAM)."
+fi
+
+echo ""
+echo "${GREEN}=========================================${NC}"
