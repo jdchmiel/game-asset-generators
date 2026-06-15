@@ -1,16 +1,6 @@
 # Agent Instructions
 
-This project uses **bd** (beads) for issue tracking. Run `bd prime` for full workflow context.
-
-## Quick Reference
-
-```bash
-bd ready              # Find available work
-bd show <id>          # View issue details
-bd update <id> --claim  # Claim work atomically
-bd close <id>         # Complete work
-bd dolt push          # Push beads data to remote
-```
+This file supplements [CLAUDE.md](CLAUDE.md). See CLAUDE.md for architecture, build commands, and workflow conventions.
 
 ## Non-Interactive Shell Commands
 
@@ -27,7 +17,7 @@ rm -f file                  # NOT: rm file
 
 # For recursive operations
 rm -rf directory            # NOT: rm -r directory
-cp -rf source dest          # NOT: cp -r source dest
+cp -rf source dest          # NOT: cp -r source directory
 ```
 
 **Other commands that may prompt:**

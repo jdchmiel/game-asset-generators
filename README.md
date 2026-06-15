@@ -1,0 +1,271 @@
+# sidescroll_image_tool
+
+Pixel art asset generator for 2D sidescroller games. Sends workflows to a remote ComfyUI server, then post-processes the output (crop, resize, quantize) into game-ready sprites.
+
+## What it does
+
+- **Textures** -- seamless tileable ground/wall/background layers (SD1.5 + SeamlessTile)
+- **Characters** -- pixel art character sprites in multiple sizes (SDXL + Pixel Art XL LoRA)
+- **Animations** -- frame-by-frame character animations driven by ControlNet OpenPose
+- **Godot export** -- `animations.json` metadata for direct import into Godot 4.x projects
+
+## Quick start
+
+```bash
+# Install dependencies
+uv sync
+
+# Generate a texture
+python generate_asset.py "dirt ground with grass tufts" -w texture_tile
+
+# Generate a character
+python generate_asset.py "medieval knight warrior" -w pixart_character
+
+# Generate animation frames (walk, idle, attack)
+python generate_animation.py "medieval knight" --generate-base --actions walk,idle,attack
+
+# Generate animations with Godot metadata
+python generate_animation.py "medieval knight" --generate-base --export-godot
+```
+
+## ComfyUI Server Setup
+
+This tool connects to a ComfyUI server over HTTP/WebSocket. The default address is `192.168.1.151:8188`. Override with `COMFYUI_ADDRESS`.
+
+### Setting up a new ComfyUI server (step-by-step)
+
+Full guide: **[docs/comfyui-setup.md](docs/comfyui-setup.md)**
+
+Quick checklist for a bare Ubuntu machine with an NVIDIA GPU:
+
+**1. Clone and install ComfyUI**
+```bash
+git clone https://github.com/comfyanonymous/ComfyUI.git ~/ComfyUI
+cd ~/ComfyUI
+python3 -m venv venv && source venv/bin/activate
+pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu121
+pip install -r requirements.txt
+```
+
+**2. Start the server**
+```bash
+python main.py --listen 0.0.0.0 --port 8188 --force-fp16
+```
+The `--force-fp16` flag halves VRAM usage (critical on 10GB cards).
+
+**3. Install custom nodes**
+```bash
+cd ~/ComfyUI/custom_nodes
+git clone https://github.com/ltdrdata/ComfyUI-Manager.git          # Manager
+git clone https://github.com/kijai/ComfyUI-ControlNet-Aux.git      # Pose estimation
+git clone https://github.com/ali1234/comfyui_pixelartdetector.git  # Pixel art post-processing
+git clone https://github.com/minus-ze/comfyui_seamlesstile.git     # Seamless tiling
+```
+Run `pip install -r requirements.txt` inside `ComfyUI-ControlNet-Aux`, then restart ComfyUI.
+
+**4. Download models**
+
+| Model | Location | Size |
+|-------|----------|------|
+| DreamShaper 8 (SD1.5) | `models/checkpoints/DreamShaper_8.safetensors` | 2 GB |
+| ControlNet OpenPose fp16 | `models/controlnet/control_v11p_sd15_openpose_fp16.safetensors` | 1.8 GB |
+| SDXL Base 1.0 | `models/checkpoints/SDXL/sd_xl_base_1.0.safetensors` | 6.9 GB |
+| SDXL VAE | `models/vae/sdxl_vae_1.0.safetensors` | 1.8 GB |
+| Pixel Art XL LoRA | `models/loras/pixel-art-xl-v1.1.safetensors` | 4 GB |
+
+```bash
+# Example (DreamShaper 8):
+pip install huggingface-hub
+cd ~/ComfyUI/models/checkpoints
+huggingface-hub download --repo-id Lykon/DreamShaper --filename DreamShaper_8.safetensors --local-dir .
+
+# Create symlink for the pruned name reference used by the tile workflow:
+ln -s DreamShaper_8.safetensors DreamShaper_8_pruned.safetensors
+```
+
+See [docs/comfyui-setup.md](docs/comfyui-setup.md) for the exact download commands for every model.
+
+**5. Open firewall and test**
+```bash
+# On the server:
+sudo ufw allow 8188/tcp
+
+# From your dev machine:
+curl http://192.168.1.151:8188
+```
+
+**6. Verify from this project**
+```bash
+export COMFYUI_ADDRESS="192.168.1.151:8188"
+python generate_asset.py "test texture" -w texture_tile
+```
+
+### VRAM budget
+
+| Workflow | Models loaded | VRAM |
+|----------|--------------|------|
+| Texture / Animation | SD1.5 + ControlNet | ~5-6 GB |
+| Character | SDXL + LoRA + VAE | ~8-9 GB |
+
+**Never queue SD1.5 and SDXL workflows simultaneously** -- they will OOM on a 10GB card. ComfyUI unloads models between prompts, so sequential calls are fine.
+
+### Running as a service (optional)
+
+See [docs/comfyui-setup.md](docs/comfyui-setup.md) for a ready-to-use systemd service file.
+
+## Usage
+
+### Texture generation
+
+```bash
+python generate_asset.py "dirt ground with grass tufts" -w texture_tile
+python generate_asset.py "stone brick wall with mortar cracks" -w texture_tile -p 16
+```
+
+### Character generation
+
+```bash
+python generate_asset.py "goblin thief with green cloak" -w pixart_character
+```
+
+### Animation generation
+
+```bash
+# Generate base character + all animations
+python generate_animation.py "knight warrior" --generate-base
+
+# Specific actions only
+python generate_animation.py "knight warrior" --base-image outputs/knight_original.png --actions walk,idle,attack
+
+# With Godot export
+python generate_animation.py "knight warrior" --generate-base --export-godot
+```
+
+All outputs are saved in timestamped directories under `outputs/`:
+```
+outputs/20260614_120000_knight_warrior/
+  animations.json           # Godot metadata (if --export-godot)
+  idle/
+    spritesheet_32x64.png
+    32x64/
+      frame_001_32x64.png
+      frame_002_32x64.png
+      ...
+  walk/
+    ...
+```
+
+### CLI reference
+
+**generate_asset.py**
+```
+usage: python generate_asset.py [-h] [-w WORKFLOW] [-o OUTPUT_DIR] [-s SEED] [-p N] [-v] prompt
+
+positional arguments:
+  prompt                Asset description, e.g. 'pixel art sword'
+
+options:
+  -w, --workflow        Workflow: texture_tile, pixart_character
+  -o, --output-dir      Output directory (default: ./outputs)
+  -s, --seed            Fixed seed for reproducibility
+  -p, --palette N       Max colors (default: 32). Lower = more retro.
+  -v, --verbose         Debug logging
+```
+
+**generate_animation.py**
+```
+usage: python generate_animation.py [-h] [--base-image PATH] [--generate-base]
+        [--actions ACTIONS] [--facing right|left] [-o OUTPUT_DIR]
+        [-s SEED] [-p PALETTE] [--denoise D] [--control-strength S]
+        [--export-godot] [-v] prompt
+
+options:
+  --base-image          Path to base character image
+  --generate-base       Generate base character first (requires pixart_character workflow)
+  --actions             Comma-separated actions (default: walk,idle,attack,jump,hurt,death)
+  --facing              "right" or "left" (default: right)
+  --export-godot        Write animations.json for Godot 4.x
+  --denoise             img2img denoise 0.3-0.6 (default: 0.45)
+  --control-strength    ControlNet strength 0.5-1.0 (default: 0.8)
+```
+
+**godot_export.py**
+```
+usage: python godot_export.py output_dir
+
+Generates animations.json for a timestamped output directory.
+```
+
+## Architecture
+
+```
+┌─────────────────────┐     HTTP/WebSocket     ┌──────────────────────┐
+│  This project       │  ───────────────────►  │  ComfyUI server      │
+│                     │                        │                      │
+│  generate_asset.py  │                        │  SD1.5 / SDXL        │
+│  generate_animation │                        │  ControlNet          │
+│  pose_library.py    │                        │  Custom nodes        │
+│  godot_export.py    │                        │                      │
+└─────────────────────┘                        └──────────────────────┘
+         │                                        │
+         │  Download PNG                          │  Generate PNG
+         ▼                                        │
+   Post-processing                               (GPU)
+   - crop to subject
+   - nearest-neighbor resize
+   - median-cut quantization
+         │
+         ▼
+   outputs/{timestamp}_{name}/
+     └── {action}/
+           spritesheet_32x64.png
+           32x64/frame_001_32x64.png
+           ...
+```
+
+**Workflow files** (`workflows/`) define the ComfyUI node graphs. Each has a `_meta` block that tells the CLI which nodes to inject prompts/seeds into. See [workflows/README.md](workflows/README.md) for format details.
+
+**Post-processing pipeline:**
+1. **Crop** -- detects subject bounding box from corner-sampled background color
+2. **Resize** -- nearest-neighbor downscale to target pixel-art sizes
+3. **Quantize** -- median-cut color reduction (default 32 colors) to force discrete palettes
+
+## Project structure
+
+```
+generate_asset.py        - Texture/character generation
+generate_animation.py    - Animation frame generation via ControlNet
+pose_library.py          - OpenPose skeleton definitions and rendering
+godot_export.py          - animations.json metadata generator
+workflows/               - ComfyUI workflow JSON files
+  texture_tile.json      - SD1.5 + SeamlessTile workflow
+  pixart_character.json  - SDXL + Pixel Art XL LoRA workflow
+  controlnet_animation.json - SD1.5 + ControlNet OpenPose workflow
+docs/
+  comfyui-setup.md       - ComfyUI server installation guide
+  godot-integration.md   - Godot 4.x import guide with GDScript loaders
+```
+
+## Godot integration
+
+See [docs/godot-integration.md](docs/godot-integration.md) for:
+- `AnimationLoader` GDScript class (reads `animations.json`)
+- `CharacterSprite` node (drop-in Sprite2D with animation control)
+- Project settings for crisp pixel art rendering
+
+## Dependencies
+
+Python 3.12+ with:
+- `pillow` -- image processing
+- `numpy` -- array operations
+- `opencv-python-headless` -- pose estimation
+- `websocket-client` -- ComfyUI WebSocket communication
+- `fastapi`, `uvicorn` -- (optional, for future API server)
+
+Install with `uv sync` or `pip install -r requirements.txt`.
+
+## Environment
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `COMFYUI_ADDRESS` | `192.168.1.151:8188` | ComfyUI server host:port |

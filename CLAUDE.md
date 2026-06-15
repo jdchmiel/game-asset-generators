@@ -52,18 +52,64 @@ bd close <id>         # Complete work
 
 ## Build & Test
 
-_Add your build and test commands here_
-
 ```bash
-# Example:
-# npm install
-# npm test
+uv sync                              # Install dependencies
+python generate_asset.py "test" -w texture_tile   # Smoke test (needs ComfyUI server)
+python generate_animation.py "test" --generate-base --actions idle  # Animation smoke test
 ```
+
+No test suite yet. Manual smoke tests against the ComfyUI server are the quality gate.
 
 ## Architecture Overview
 
-_Add a brief overview of your project architecture_
+**Client-server model:** Python CLI scripts on the dev machine send ComfyUI workflows to a remote GPU server and download the results.
+
+- **`COMFYUI_ADDRESS`** env var (default `192.168.1.151:8188`) controls the server target
+- Workflows are JSON files in `workflows/` with a `_meta` block describing injectable nodes (prompt, seed, latent size)
+- See [workflows/README.md](workflows/README.md) for workflow file format and `_meta` schema
+
+### Generation pipeline
+
+1. Load workflow JSON, inject prompt/seed into designated nodes
+2. Queue via HTTP POST to `/prompt`, listen on WebSocket for completion
+3. Download generated image from `/view`
+4. Post-process: crop to subject → resize (nearest-neighbor) → quantize (median-cut, 32 colors)
+5. Save original + cropped + all resolution presets (16x16 through 128x128)
+
+### Animation pipeline
+
+1. Generate or load a base character image
+2. Render pose skeletons from `pose_library.py` definitions
+3. For each frame: upload base image + pose to ComfyUI, run img2img with ControlNet OpenPose
+4. Post-process each frame (crop, resize, quantize)
+5. Assemble sprite sheets (horizontal strips) per action per size
+6. Optionally export `animations.json` via `godot_export.py`
+
+### ComfyUI server
+
+- **Address:** `192.168.1.151:8188` (10GB VRAM, 16GB RAM)
+- **Flag:** `--force-fp16` (halves VRAM usage)
+- **Models:** DreamShaper 8 (SD1.5), SDXL Base + Pixel Art XL LoRA, ControlNet OpenPose fp16
+- **VRAM constraint:** Never load SD1.5 and SDXL simultaneously (~5-6GB each, OOM risk)
+- **Setup guide:** [docs/comfyui-setup.md](docs/comfyui-setup.md)
+
+### Key files
+
+| File | Purpose |
+|------|---------|
+| `generate_asset.py` | Texture/character generation CLI |
+| `generate_animation.py` | Animation frame generation CLI |
+| `pose_library.py` | Pose skeleton definitions and rendering |
+| `godot_export.py` | `animations.json` metadata generator |
+| `workflows/*.json` | ComfyUI workflow definitions |
+| `docs/comfyui-setup.md` | Server installation guide |
+| `docs/godot-integration.md` | Godot 4.x import guide |
 
 ## Conventions & Patterns
 
-_Add your project-specific conventions here_
+- **No abstractions for one-shot ops** -- each CLI script is self-contained
+- **Workflow files** live in `workflows/` with `_meta` blocks (not hardcoded in Python)
+- **Output naming:** `{timestamp}_{safe_prompt}_{size}.png` in `outputs/`
+- **Animation output:** `outputs/{timestamp}_{character}/{action}/spritesheet_{w}x{h}.png`
+- **Pose library** defines actions as arrays of skeleton poses with FPS metadata
+- **All tracking via beads** -- `bd ready`, `bd create`, `bd close`
