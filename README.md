@@ -38,7 +38,19 @@ This tool connects to a ComfyUI server over HTTP/WebSocket. The default address 
 
 ### Setting up a new ComfyUI server
 
-**Automated** (recommended):
+**Docker** (recommended -- this is how the `7700x` server is set up):
+```bash
+# On the server machine, from a checkout of this repo:
+docker build -t comfyui:local -f docker/comfyui/Dockerfile docker/comfyui
+./run_comfyui.sh --build
+```
+
+The image is a thin pinned layer over ComfyUI; every model lives on the host under
+`/AI/models/comfyui` and is bind-mounted in, so rebuilding or replacing the container
+never touches the ~27 GB of weights. See
+[docs/comfyui-setup.md - Quick Start (Docker)](docs/comfyui-setup.md#quick-start-docker).
+
+**Automated** (bare metal, no Docker):
 ```bash
 # On the server machine:
 bash scripts/setup_comfyui_server.sh
@@ -49,14 +61,15 @@ ssh user@192.168.1.151 'bash -s -- --firewall' < scripts/setup_comfyui_server.sh
 
 **Manual step-by-step:** [docs/comfyui-setup.md](docs/comfyui-setup.md)
 
-Quick checklist for a bare Ubuntu machine with an NVIDIA GPU:
+Quick checklist for a bare Ubuntu machine with an NVIDIA GPU (the bare-metal path --
+skip it if you used Docker above):
 
 **1. Clone and install ComfyUI**
 ```bash
-git clone https://github.com/comfyanonymous/ComfyUI.git ~/ComfyUI
+git clone https://github.com/Comfy-Org/ComfyUI.git ~/ComfyUI
 cd ~/ComfyUI
 python3 -m venv venv && source venv/bin/activate
-pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu121
+pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu126
 pip install -r requirements.txt
 ```
 
@@ -69,39 +82,43 @@ The `--force-fp16` flag halves VRAM usage (critical on 10GB cards).
 **3. Install custom nodes**
 ```bash
 cd ~/ComfyUI/custom_nodes
-git clone https://github.com/ltdrdata/ComfyUI-Manager.git          # Manager
-git clone https://github.com/kijai/ComfyUI-ControlNet-Aux.git      # Pose estimation
-git clone https://github.com/ali1234/comfyui_pixelartdetector.git  # Pixel art post-processing
-git clone https://github.com/minus-ze/comfyui_seamlesstile.git     # Seamless tiling
+git clone https://github.com/Comfy-Org/ComfyUI-Manager.git            # Manager
+git clone https://github.com/Fannovel16/comfyui_controlnet_aux.git    # Pose estimation
+git clone https://github.com/dimtoneff/ComfyUI-PixelArt-Detector.git  # Pixel art post-processing
+git clone -b master https://github.com/spinagon/ComfyUI-seamless-tiling.git  # Seamless tiling
+git clone https://github.com/city96/ComfyUI-GGUF.git                  # GGUF loaders (HunyuanVideo)
 ```
-Run `pip install -r requirements.txt` inside `ComfyUI-ControlNet-Aux`, then restart ComfyUI.
+Run `pip install -r requirements.txt` inside `comfyui_controlnet_aux`, `ComfyUI-PixelArt-Detector`,
+and `ComfyUI-GGUF`, then restart ComfyUI.
 
 **4. Download models**
 
 | Model | Location | Size |
 |-------|----------|------|
-| DreamShaper 8 (SD1.5) | `models/checkpoints/DreamShaper_8.safetensors` | 2 GB |
-| ControlNet OpenPose fp16 | `models/controlnet/control_v11p_sd15_openpose_fp16.safetensors` | 1.8 GB |
+| DreamShaper 8 (SD1.5) | `models/checkpoints/DreamShaper_8_pruned.safetensors` | 2 GB |
+| ControlNet OpenPose fp16 | `models/controlnet/control_v11p_sd15_openpose_fp16.safetensors` | 1.4 GB |
 | SDXL Base 1.0 | `models/checkpoints/SDXL/sd_xl_base_1.0.safetensors` | 6.9 GB |
-| SDXL VAE | `models/vae/sdxl_vae_1.0.safetensors` | 1.8 GB |
-| Pixel Art XL LoRA | `models/loras/pixel-art-xl-v1.1.safetensors` | 4 GB |
+| SDXL VAE | `models/vae/sdxl_vae_1.0.safetensors` | 330 MB |
+| Pixel Art XL LoRA | `models/loras/pixel-art-xl-v1.1.safetensors` | 4 MB |
+| HunyuanVideo 1.5 (GGUF Q4 + encoders) | `models/diffusion_models/`, `text_encoders/`, `vae/`, `clip_vision/` | 16 GB |
 
 ```bash
-# Example (DreamShaper 8):
-pip install huggingface-hub
-cd ~/ComfyUI/models/checkpoints
-huggingface-hub download --repo-id Lykon/DreamShaper --filename DreamShaper_8.safetensors --local-dir .
+# Example (DreamShaper 8). --local-dir writes the file straight into the model
+# folder, so nothing lands in the ~/.cache/huggingface/hub snapshot cache.
+hf download Lykon/DreamShaper DreamShaper_8_pruned.safetensors \
+    --local-dir ~/ComfyUI/models/checkpoints
 
-# Create symlink for the pruned name reference used by the tile workflow:
-ln -s DreamShaper_8.safetensors DreamShaper_8_pruned.safetensors
+# texture_tile.json references the pruned name and pixart/animation workflows
+# reference the unpruned name, so keep both pointing at the same file:
+ln -sf DreamShaper_8_pruned.safetensors ~/ComfyUI/models/checkpoints/DreamShaper_8.safetensors
 ```
 
 See [docs/comfyui-setup.md](docs/comfyui-setup.md) for the exact download commands for every model.
 
 **5. Open firewall and test**
 ```bash
-# On the server:
-sudo ufw allow 8188/tcp
+# On the server (ComfyUI has no authentication, so scope it to the LAN):
+sudo ufw allow from 192.168.1.0/24 to any port 8188 proto tcp
 
 # From your dev machine:
 curl http://192.168.1.151:8188
@@ -126,6 +143,10 @@ python generate_asset.py "test texture" -w texture_tile
 ### Running as a service (optional)
 
 See [docs/comfyui-setup.md](docs/comfyui-setup.md) for a ready-to-use systemd service file.
+
+If you used Docker, skip the systemd service: the container is started with `--rm`, so
+`docker restart comfyui` is all you need after a reboot (or add a tiny systemd unit that
+runs `docker start comfyui` on boot if you want it fully automatic).
 
 ## Usage
 

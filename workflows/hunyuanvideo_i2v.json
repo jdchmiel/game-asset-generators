@@ -1,7 +1,7 @@
 {
   "_meta": {
     "name": "hunyuanvideo_i2v",
-    "description": "HunyuanVideo 1.5 image-to-video (GGUF Q4, 480p) — generates short video clips from a base image + motion prompt",
+    "description": "HunyuanVideo 1.5 image-to-video (GGUF Q4, 480p, cfg-distilled) \u2014 generates short clips from a base image + motion prompt",
     "prompt_node": "6",
     "negative_prompt_node": "7",
     "seed_node": "10",
@@ -15,129 +15,182 @@
     "default_cfg": 7.0
   },
   "1": {
-    "inputs": {
-      "clip_name1": "clip_l.safetensors",
-      "clip_name2": "llava_llama3_fp8_scaled.safetensors"
-    },
     "class_type": "DualCLIPLoader",
+    "inputs": {
+      "clip_name1": "qwen_2.5_vl_7b_fp8_scaled.safetensors",
+      "clip_name2": "byt5_small_glyphxl_fp16.safetensors",
+      "type": "hunyuan_video_15"
+    },
     "_meta": {
-      "title": "Dual CLIP Loader"
+      "title": "Dual CLIP Loader (Qwen2.5-VL + ByT5)"
     }
   },
   "2": {
-    "inputs": {
-      "unet_name": "hunyuanvideo1.5_480p_i2v_cfg_distilled-Q4_K_M.gguf",
-      "quantize_model": "fp8"
-    },
     "class_type": "UNetLoaderGGUF",
+    "inputs": {
+      "unet_name": "hunyuanvideo1.5_480p_i2v_cfg_distilled-Q4_K_M.gguf"
+    },
     "_meta": {
       "title": "Load Diffusion Model (GGUF)"
     }
   },
   "3": {
-    "inputs": {
-      "vae_name": "hunyuan_video_vae_bf16.safetensors"
-    },
     "class_type": "VAELoader",
+    "inputs": {
+      "vae_name": "hunyuanvideo15_vae_fp16.safetensors"
+    },
     "_meta": {
       "title": "Load VAE"
     }
   },
   "4": {
+    "class_type": "LoadImage",
     "inputs": {
       "image": "url"
     },
-    "class_type": "LoadImage",
     "_meta": {
       "title": "Load Input Image"
     }
   },
   "5": {
-    "inputs": {
-      "clip_name": "llava_llama3_vision.safetensors"
-    },
     "class_type": "CLIPVisionLoader",
+    "inputs": {
+      "clip_name": "sigclip_vision_patch14_384.safetensors"
+    },
     "_meta": {
-      "title": "Load CLIP Vision"
+      "title": "Load CLIP Vision (SigLIP)"
     }
   },
   "6": {
+    "class_type": "CLIPTextEncode",
     "inputs": {
       "text": "character walking forward, smooth motion, pixel art style",
-      "clip": ["1", 0],
-      "text_encoder": ["1", 1]
+      "clip": [
+        "1",
+        0
+      ]
     },
-    "class_type": "CLIPTextEncode",
     "_meta": {
       "title": "CLIP Text Encode (Positive)"
     }
   },
   "7": {
+    "class_type": "CLIPTextEncode",
     "inputs": {
       "text": "worst quality, low quality, blurry, distorted, deformed, ugly, extra limbs, bad anatomy, watermark, text, signature, jittery, flickering",
-      "clip": ["1", 0],
-      "text_encoder": ["1", 1]
+      "clip": [
+        "1",
+        0
+      ]
     },
-    "class_type": "CLIPTextEncode",
     "_meta": {
       "title": "CLIP Text Encode (Negative)"
     }
   },
   "8": {
-    "inputs": {
-      "image": ["4", 0],
-      "clip_vision": ["5", 0]
-    },
     "class_type": "CLIPVisionEncode",
+    "inputs": {
+      "image": [
+        "4",
+        0
+      ],
+      "clip_vision": [
+        "5",
+        0
+      ],
+      "crop": "center"
+    },
     "_meta": {
       "title": "CLIP Vision Encode"
     }
   },
   "9": {
+    "class_type": "HunyuanVideo15ImageToVideo",
     "inputs": {
+      "positive": [
+        "6",
+        0
+      ],
+      "negative": [
+        "7",
+        0
+      ],
+      "vae": [
+        "3",
+        0
+      ],
       "width": 848,
       "height": 480,
-      "length": 49
+      "length": 49,
+      "batch_size": 1,
+      "start_image": [
+        "4",
+        0
+      ],
+      "clip_vision_output": [
+        "8",
+        0
+      ]
     },
-    "class_type": "EmptyHunyuanLatentVideo",
     "_meta": {
-      "title": "Empty Hunyuan Latent Video"
+      "title": "HunyuanVideo 1.5 Image-to-Video"
     }
   },
   "10": {
+    "class_type": "KSampler",
     "inputs": {
       "seed": 42,
       "steps": 20,
-      "cfg": 7,
+      "cfg": 7.0,
       "sampler_name": "euler",
       "scheduler": "normal",
-      "denoise": 1,
-      "model": ["2", 0],
-      "positive": ["6", 0],
-      "negative": ["7", 0],
-      "latent_image": ["9", 0]
+      "denoise": 1.0,
+      "model": [
+        "2",
+        0
+      ],
+      "positive": [
+        "9",
+        0
+      ],
+      "negative": [
+        "9",
+        1
+      ],
+      "latent_image": [
+        "9",
+        2
+      ]
     },
-    "class_type": "KSampler",
     "_meta": {
       "title": "KSampler"
     }
   },
   "11": {
-    "inputs": {
-      "samples": ["10", 0],
-      "vae": ["3", 0]
-    },
     "class_type": "VAEDecode",
+    "inputs": {
+      "samples": [
+        "10",
+        0
+      ],
+      "vae": [
+        "3",
+        0
+      ]
+    },
     "_meta": {
       "title": "VAE Decode"
     }
   },
   "12": {
+    "class_type": "SaveImage",
     "inputs": {
       "filename_prefix": "hunyuanvideo",
-      "images": ["11", 0]
+      "images": [
+        "11",
+        0
+      ]
     },
-    "class_type": "SaveImage",
     "_meta": {
       "title": "Save Image"
     }

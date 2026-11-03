@@ -10,6 +10,12 @@
 #
 #   # Quick check (just connectivity):
 #   bash verify_comfyui_server.sh --quick
+#
+#   # Also check the HunyuanVideo 1.5 nodes and models:
+#   bash verify_comfyui_server.sh --hunyuanvideo
+#
+# Works unchanged against a Docker deployment (run_comfyui.sh) or the bare-metal
+# install from setup_comfyui_server.sh -- it only talks to the HTTP API.
 
 set -euo pipefail
 
@@ -65,8 +71,10 @@ fi
 # 2. API endpoints
 check "/object_info responds" "curl -sf '${BASE}/object_info/CheckpointLoaderSimple'"
 
-# 3. Checkpoints
-check "DreamShaper 8 checkpoint" "curl -sf '${BASE}/object_info/CheckpointLoaderSimple' | python3 -c 'import sys,json; d=json.load(sys.stdin); assert any(\"DreamShaper_8\" in n for n in d.get(\"CheckpointLoaderSimple\",{}).get(\"input\",{}).get(\"ckpt_name\",[]).split(\",\") if \",\" in d.get(\"CheckpointLoaderSimple\",{}).get(\"input\",{}).get(\"ckpt_name\",[])) or \"DreamShaper_8.safetensors\" in str(d))' 2>/dev/null || curl -sf '${BASE}/object_info/CheckpointLoaderSimple' | grep -q 'DreamShaper_8'"
+# 3. Checkpoints (DreamShaper_8_pruned.safetensors is the real file;
+#    DreamShaper_8.safetensors is the alias some workflows still reference)
+check "DreamShaper 8 checkpoint" "curl -sf '${BASE}/object_info/CheckpointLoaderSimple' | grep -q 'DreamShaper_8_pruned.safetensors'"
+check "DreamShaper 8 alias" "curl -sf '${BASE}/object_info/CheckpointLoaderSimple' | grep -q 'DreamShaper_8.safetensors'"
 
 # 4. ControlNet
 check "ControlNet OpenPose model" "curl -sf '${BASE}/object_info/ControlNetLoader' | grep -q 'control_v11p_sd15_openpose'"
@@ -78,22 +86,24 @@ check "Pixel Art XL LoRA" "curl -sf '${BASE}/object_info/LoraLoader' | grep -q '
 check "SDXL VAE" "curl -sf '${BASE}/object_info/VAELoader' | grep -q 'sdxl_vae_1.0'"
 
 # 7. Custom nodes
-check "DWPreprocessor (ControlNet-Aux)" "curl -sf '${BASE}/object_info/DWPreprocessor'"
+check "DWPose_Preprocessor (ControlNet-Aux)" "curl -sf '${BASE}/object_info/DWPose_Preprocessor'"
 check "SeamlessTile node" "curl -sf '${BASE}/object_info/SeamlessTile'"
+check "PixelArtDetectorConverter node" "curl -sf '${BASE}/object_info/PixelArtDetectorConverter'"
 
-# 8. HunyuanVideo (optional)
+# 8. HunyuanVideo 1.5 (optional)
 if [[ "$CHECK_HUNYUANVIDEO" == true ]]; then
     echo ""
-    echo "HunyuanVideo checks:"
+    echo "HunyuanVideo 1.5 checks:"
     echo "----------------------------------------"
     check "UNetLoaderGGUF (ComfyUI-GGUF)" "curl -sf '${BASE}/object_info/UNetLoaderGGUF'"
     check "DualCLIPLoader node" "curl -sf '${BASE}/object_info/DualCLIPLoader'"
     check "CLIPVisionLoader node" "curl -sf '${BASE}/object_info/CLIPVisionLoader'"
-    check "EmptyHunyuanLatentVideo node" "curl -sf '${BASE}/object_info/EmptyHunyuanLatentVideo'"
-    check "HunyuanVideo GGUF model" "curl -sf '${BASE}/object_info/UNetLoaderGGUF' | grep -q 'hunyuanvideo1.5'"
-    check "HunyuanVideo VAE" "curl -sf '${BASE}/object_info/VAELoader' | grep -q 'hunyuan_video_vae'"
-    check "CLIP L encoder" "curl -sf '${BASE}/object_info/DualCLIPLoader' | grep -q 'clip_l'"
-    check "CLIP Vision model" "curl -sf '${BASE}/object_info/CLIPVisionLoader' | grep -q 'llava_llama3_vision'"
+    check "HunyuanVideo15ImageToVideo node" "curl -sf '${BASE}/object_info/HunyuanVideo15ImageToVideo'"
+    check "HunyuanVideo 1.5 GGUF model" "curl -sf '${BASE}/object_info/UNetLoaderGGUF' | grep -q 'hunyuanvideo1.5'"
+    check "HunyuanVideo 1.5 VAE" "curl -sf '${BASE}/object_info/VAELoader' | grep -q 'hunyuanvideo15_vae_fp16'"
+    check "Qwen2.5-VL text encoder" "curl -sf '${BASE}/object_info/DualCLIPLoader' | grep -q 'qwen_2.5_vl_7b_fp8_scaled'"
+    check "ByT5 small glyphXL encoder" "curl -sf '${BASE}/object_info/DualCLIPLoader' | grep -q 'byt5_small_glyphxl_fp16'"
+    check "SigCLIP vision model" "curl -sf '${BASE}/object_info/CLIPVisionLoader' | grep -q 'sigclip_vision_patch14_384'"
 fi
 
 echo -e "\n----------------------------------------"

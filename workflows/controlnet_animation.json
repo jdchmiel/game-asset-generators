@@ -60,7 +60,7 @@
         0
       ]
     },
-    "class_type": "KSampler (img2img)",
+    "class_type": "KSampler",
     "_meta": {
       "title": "KSampler (img2img)"
     }
@@ -163,7 +163,7 @@
     "inputs": {
       "image": "url"
     },
-    "class_type": "DWPreprocessor",
+    "class_type": "DWPose_Preprocessor",
     "_meta": {
       "title": "DWPreprocessor (Pose Estimation)"
     }
