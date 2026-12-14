@@ -19,6 +19,7 @@ import argparse
 import io
 import json
 import logging
+import math
 import os
 import sys
 import time
@@ -34,6 +35,16 @@ COMFYUI_SERVER_ADDRESS = os.environ.get("COMFYUI_ADDRESS", "192.168.1.151:8188")
 WORKFLOWS_DIR = os.path.join(os.path.dirname(__file__), "workflows")
 OUTPUT_DIR = "./outputs"
 DEFAULT_WORKFLOW = "texture_tile"
+
+# Output palettes. Pixel art wants a small, deliberate palette: median-cut to
+# 32 colours is what turns an SD gradient into crisp discrete steps. A 3D
+# material albedo wants the opposite -- the same 32 colours collapse a smooth
+# stone gradient into flat bands that read as wood grain, which is how the
+# cave-crawler wall textures ended up unusable. Material mode therefore gets a
+# generous palette by default. Both are overridable with -p, and -p 0 skips
+# quantization entirely.
+PIXEL_ART_PALETTE = 32
+MATERIAL_PALETTE = 256
 
 # Standard pixel-art tile sizes to always generate
 RESOLUTION_PRESETS = [
@@ -971,13 +982,56 @@ def _rgb_png(arr_u8):
     return buf.getvalue()
 
 
-def resize_image(image_bytes, target_width, target_height, palette_colors=256):
+def resolve_palette(palette_colors, material=False):
+    """Pick the output palette when the caller did not name one.
+
+    Pixel art keeps the historic 32 colours; a 3D material gets a generous
+    palette because median-cut banding is what made the cave-crawler albedos
+    unreadable. An explicit value always wins, including 0 for "do not
+    quantize at all".
+    """
+    if palette_colors is not None:
+        return palette_colors
+    return MATERIAL_PALETTE if material else PIXEL_ART_PALETTE
+
+
+def _wrap_pad(img, pad):
+    """Pad an image with its own opposite edges.
+
+    A filtering resampler reads a few pixels past the border and Pillow clamps
+    at the edge instead of wrapping, which biases the outermost output pixels
+    and reopens the seam the generator just removed. Feeding it wrapped
+    content makes the downscale continuous across the border.
+    """
+    pad = max(1, min(pad, min(img.size) // 2))
+    w, h = img.size
+    out = Image.new(img.mode, (w + 2 * pad, h + 2 * pad))
+    out.paste(img, (pad, pad))
+    out.paste(img.crop((w - pad, 0, w, h)), (0, pad))
+    out.paste(img.crop((0, 0, pad, h)), (w + pad, pad))
+    out.paste(img.crop((0, h - pad, w, h)), (pad, 0))
+    out.paste(img.crop((0, 0, w, pad)), (pad, h + pad))
+    out.paste(img.crop((w - pad, h - pad, w, h)), (0, 0))
+    out.paste(img.crop((0, h - pad, pad, h)), (w + pad, 0))
+    out.paste(img.crop((w - pad, 0, w, pad)), (0, h + pad))
+    out.paste(img.crop((0, 0, pad, pad)), (w + pad, h + pad))
+    return out
+
+
+def resize_image(image_bytes, target_width, target_height,
+                 palette_colors=PIXEL_ART_PALETTE, smooth=False):
     """Resize and quantize image_bytes for crisp pixel-art output.
 
     Steps:
-    1. NEAREST-neighbor resize to target (preserves sharp edges).
+    1. Resize to target, NEAREST-neighbor by default (preserves sharp edges).
     2. Color quantization with median-cut to reduce the palette, which forces
        muddy gradients from SD into discrete pixel-art colors.
+
+    Both steps are pixel-art steps, and both are wrong for a 3D material
+    albedo, which is what `smooth=True` is for: a photographic surface
+    downscaled with NEAREST aliases, and a smooth gradient crushed into a
+    handful of colours comes out as flat bands. Material callers pass a large
+    palette plus smooth=True; see resolve_palette().
 
     An alpha channel survives both steps and is reattached after quantization,
     so --alpha presets are real RGBA rather than being flattened onto black.
@@ -1009,18 +1063,45 @@ def resize_image(image_bytes, target_width, target_height, palette_colors=256):
 
     original_size = img.size
 
-    # Step 1: Nearest-neighbor resize
-    resized = img.resize((target_width, target_height), Image.NEAREST)
+    # Step 1: Resize. NEAREST keeps pixel edges; a material albedo is
+    # photographic, so it gets a filtering resampler instead -- and a filtering
+    # resampler reads past the border, where Pillow clamps instead of wrapping.
+    # That biases the outermost pixels and reopens the seam, so the downscale
+    # has to be told the image wraps.
+    if smooth and (target_width < original_size[0] or target_height < original_size[1]):
+        if original_size[0] % target_width == 0 and original_size[1] % target_height == 0:
+            # Exact integer factor: a box average over whole cells. Every
+            # output pixel averages the same number of source pixels on both
+            # sides of the border, so the wrap stays continuous by construction.
+            resized = img.reduce((original_size[0] // target_width,
+                                  original_size[1] // target_height))
+        else:
+            # LANCZOS reaches 3 output pixels either side of each sample, so
+            # the pad must cover that much *source*: 3 / scale.
+            sx = target_width / original_size[0]
+            sy = target_height / original_size[1]
+            pad = max(1, math.ceil(3.0 / sx), math.ceil(3.0 / sy))
+            pad = min(pad, min(original_size) // 2)
+            padded = _wrap_pad(img, pad)
+            pw, ph = padded.size
+            big = padded.resize((round(pw * sx), round(ph * sy)), Image.LANCZOS)
+            ox = round(pad * sx)
+            oy = round(pad * sy)
+            resized = big.crop((ox, oy, ox + target_width, oy + target_height))
+    else:
+        resample = Image.LANCZOS if smooth else Image.NEAREST
+        resized = img.resize((target_width, target_height), resample)
     if alpha is not None:
         if target_width < original_size[0] or target_height < original_size[1]:
             alpha = alpha.resize((target_width, target_height), Image.BOX)
             alpha = alpha.point(lambda v: 255 if v >= ALPHA_COVERAGE_THRESHOLD else 0)
         else:
             alpha = alpha.resize((target_width, target_height), Image.NEAREST)
-    log.info("Resized %s → %dx%d", original_size, target_width, target_height)
+    log.info("Resized %s → %dx%d (%s)", original_size, target_width, target_height,
+             "smooth" if smooth else "nearest")
 
     # Step 2: Quantize to limited palette (median-cut preserves pixel-art edges)
-    if resized.mode == "RGB":
+    if resized.mode == "RGB" and palette_colors and palette_colors > 0:
         if alpha is not None:
             # Hide the undefined colour behind transparency from the palette.
             import numpy as np
@@ -1045,7 +1126,7 @@ def resize_image(image_bytes, target_width, target_height, palette_colors=256):
 # ---------------------------------------------------------------------------
 
 def generate_asset(prompt, output_dir=None, seed=None,
-                     palette_colors=32, workflow_name=DEFAULT_WORKFLOW,
+                     palette_colors=None, workflow_name=DEFAULT_WORKFLOW,
                      tiling=None, template_name=None, alpha=False,
                      alpha_tolerance=30, alpha_band=ALPHA_EDGE_BAND,
                      pbr=False, pbr_strength=1.0, pbr_material="generic",
@@ -1058,7 +1139,9 @@ def generate_asset(prompt, output_dir=None, seed=None,
         seed: Optional fixed seed for reproducibility. None = randomize. With
             count > 1 this is the *first* seed and each variant increments it,
             so a batch is reproducible from one number.
-        palette_colors: Max colors in the quantized palette (default 32).
+        palette_colors: Max colors in the quantized palette. None picks the
+            per-mode default: PIXEL_ART_PALETTE (32) normally, MATERIAL_PALETTE
+            (256) for a 3D material. 0 skips quantization.
         workflow_name: Which workflow to use (e.g. "texture_tile", "pixart_character").
         tiling: Tiling axis override ("none", "x", "y", "xy"). None keeps the
             value baked into the workflow file.
@@ -1123,6 +1206,15 @@ def _generate_one(prompt, output_dir, seed, *, palette_colors, workflow_name,
     seed_field = meta.get("seed_field", "seed")
     template_name = template_name or meta.get("prompt_template", "texture")
     preferred_min = meta.get("preferred_min", 512)
+
+    # A 3D material albedo is not pixel art, so it resizes and quantizes
+    # differently. Derived maps come from the full-resolution albedo and are
+    # unaffected; this only governs the preset sizes written below.
+    material = template_name == "texture_3d" or pbr
+    palette = resolve_palette(palette_colors, material=material)
+    if material:
+        log.info("Material mode: palette %s, smooth resample",
+                 "off" if palette == 0 else palette)
 
     # Generation size: an explicit --size, otherwise the workflow's preferred
     # minimum as a square (SDXL=1024, SD1.5=512).
@@ -1265,7 +1357,7 @@ def _generate_one(prompt, output_dir, seed, *, palette_colors, workflow_name,
         if not preserves_seam:
             paths.append(cropped_path)
         for w, h in RESOLUTION_PRESETS:
-            resized = resize_image(cropped_bytes, w, h, palette_colors)
+            resized = resize_image(cropped_bytes, w, h, palette, smooth=material)
             out_name = f"{stem}_{w}x{h}.png"
             out_path = os.path.join(output_dir, out_name)
             with open(out_path, "wb") as f:
@@ -1303,10 +1395,13 @@ def main():
                         help="Output directory (default: %(default)s)")
     parser.add_argument("-s", "--seed", type=int, default=None,
                         help="Fixed seed for reproducibility")
-    parser.add_argument("-p", "--palette", type=int, default=32,
-                        metavar="N",
-                        help="Max colors in the output palette (default: %(default)d). "
-                             "Lower values (16-48) produce a more retro look.")
+    parser.add_argument("-p", "--palette", type=int, default=None, metavar="N",
+                        help=f"Max colors in the output palette. Default is "
+                             f"{PIXEL_ART_PALETTE} for pixel art and "
+                             f"{MATERIAL_PALETTE} for --surface/--pbr materials; "
+                             f"0 disables quantization. Lower values (16-48) "
+                             f"produce a more retro look, but a 3D material "
+                             f"albedo turns to flat bands at those counts.")
     parser.add_argument("--tiling", choices=sorted(TILING_MODES), default=None,
                         metavar="{none,x,y,xy}",
                         help="Which axes the texture must repeat on. 'x' (the "

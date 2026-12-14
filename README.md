@@ -464,7 +464,8 @@ options:
   -w, --workflow        Workflow: texture_tile, texture_3d, pixart_character
   -o, --output-dir      Output directory (default: ./outputs)
   -s, --seed            Fixed seed for reproducibility
-  -p, --palette N       Max colors (default: 32). Lower = more retro.
+  -p, --palette N       Max colors. Default 32 for pixel art, 256 for
+                        --surface/--pbr materials. 0 disables quantization.
   --tiling {none,x,y,xy}
                         Which axes the texture must repeat on. Overrides the
                         workflow file; no-op on workflows with no tiling node.
@@ -565,11 +566,37 @@ options:
 1. **Alpha** (with `--alpha`) -- border-connected background key with unpremultiplied colour
 2. **Crop** -- detects subject bounding box from corner-sampled background color
 3. **PBR** (with `--pbr`) -- derives normal/height/rough/ao from the opaque albedo
-4. **Resize** -- nearest-neighbor downscale to target pixel-art sizes
-5. **Quantize** -- median-cut color reduction (default 32 colors) to force discrete palettes
+4. **Resize** -- nearest-neighbor downscale to target pixel-art sizes (a smooth,
+   wrap-aware downscale for a 3D material, see below)
+5. **Quantize** -- median-cut color reduction (32 colors for pixel art, 256 for
+   a 3D material) to force discrete palettes
 
 The PBR step runs at generation size, before the resize presets, and always
 reads the opaque albedo so a key edge cannot become a ring in the normal map.
+
+### Pixel-art post-processing is wrong for 3D materials
+
+Steps 4 and 5 exist to make pixel art: a nearest-neighbour downscale keeps
+block edges crisp, and median-cut to 32 colours turns a muddy SD gradient into
+discrete retro steps. Applied to a 3D material albedo -- which is a
+photographic surface, not a sprite -- both of them destroy it. 32 colours
+collapse a smooth stone gradient into flat bands that read as wood grain, and
+nearest-neighbour aliases on the downscale. This is what made the first cave
+wall textures unusable: the generations were fine, the post-processing was not.
+
+So a material (`--surface`, or any `--pbr` run using the `texture_3d` template)
+gets `MATERIAL_PALETTE` (256) and a smooth downscale instead. The smooth path
+has to be told the image wraps: a filtering resampler reads past the border,
+where Pillow clamps rather than repeating, and that bias alone reopens the seam
+the generator just removed. An exact integer factor uses `Image.reduce()`, a box
+average over whole cells, which is continuous across the border by construction;
+anything else pads with the image's own wrapped edges before filtering.
+
+Measured on a 512px sandstone albedo, the 128px preset's wrap jump went from
+36.5 (nearest, 32 colours) to 21.4, and the 16px preset from 33.2 to 12.2. The
+128px preset now passes `check_tiling.py` on both axes, which it previously
+failed. Override the palette with `-p` if you want a deliberately chunky
+material, and use `-p 0` to skip quantization entirely.
 
 ## Project structure
 
