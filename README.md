@@ -626,7 +626,26 @@ workflows/               - ComfyUI workflow JSON files
 docs/
   comfyui-setup.md       - ComfyUI server installation guide
   godot-integration.md   - Godot 4.x import guide with GDScript loaders
+.claude/skills/          - Agent playbooks: generate-texture (2D),
+                           generate-3d-material (PBR), generate-character,
+                           generate-animation
 ```
+
+## Notes for AI agents
+
+`.claude/skills/` holds the per-task playbooks and is the canonical copy — keep
+it in the repo so the guidance travels with the code. The user-level skill
+`~/.copilot/skills/game-asset-search/SKILL.md` decides *whether* to generate
+locally or pull a free web asset; it lives outside this repo, so treat these
+files as the source of truth for *how*. When you change a workflow, a flag, or a
+measured limitation here, update the skill too, or it will send the next session
+down a dead end.
+
+The two limitations worth knowing before starting a 3D game are documented in
+[.claude/skills/generate-3d-material.md](.claude/skills/generate-3d-material.md):
+`texture_tile` tiles on **x only** (use `--surface`, which is `texture_3d` +
+`--tiling xy`), and the tiling gate must be run at the resolution the game
+actually loads, not at the generator's 768px output.
 
 ## Godot integration
 
