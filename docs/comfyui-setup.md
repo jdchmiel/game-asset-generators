@@ -50,10 +50,23 @@ mkdir -p /AI/models/comfyui/{models,input,output,user}
 |------------|--------|
 | `--build` | Build the image first, then run |
 | `--fg` | Run in the foreground with a TTY (Ctrl-C to stop) |
-| `--status` | Print whether the container is up, and its exit code if it died |
+| `--status` | Print whether the container is up, its exit code if it died, and whether the HTTP API answers |
 | `IMAGE=` | Image tag (default `comfyui:local`) |
 | `DATA=` | Host data directory (default `/AI/models/comfyui`) |
 | `PORT=` | Host port (default `8188`) |
+
+Starting the container blocks until `GET /system_stats` answers. `docker run -d`
+returns in about a second but ComfyUI needs ~25s before the API responds (longer
+once it loads a checkpoint), so anything that queues a job right after a start
+has to wait rather than sleep a fixed number of seconds.
+`scripts/wait_comfyui.sh` does that waiting on its own, and exits 1 on timeout so
+a batch script can fail loudly instead of hanging:
+
+```bash
+./scripts/wait_comfyui.sh                    # poll COMFYUI_ADDRESS until ready
+./scripts/wait_comfyui.sh --quick            # one probe, exit code only
+./scripts/wait_comfyui.sh --timeout 300      # give up after 5 minutes
+```
 
 **Why a bind mount instead of a Docker volume:** every model lives in
 `/AI/models/comfyui/models/` as ordinary files you can list, `rsync`, and reuse from other

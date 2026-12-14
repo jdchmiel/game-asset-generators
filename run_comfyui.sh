@@ -18,6 +18,8 @@
 #
 # The container is persistent (no --rm) and restarts with the daemon, so a
 # crash leaves the container -- and its logs -- behind for inspection.
+# Starting blocks until the HTTP API answers (scripts/wait_comfyui.sh); the
+# server needs ~25s after `docker run -d` before /system_stats responds.
 #
 # ComfyUI ships no authentication. Only the LAN may reach this port:
 #   sudo ufw allow from 192.168.1.0/24 to any port 8188 proto tcp
@@ -27,6 +29,7 @@ IMAGE="${IMAGE:-comfyui:local}"
 DATA="${DATA:-/AI/models/comfyui}"
 PORT="${PORT:-8188}"
 NAME="${NAME:-comfyui}"
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 BUILD=0
 FOREGROUND=0
@@ -37,8 +40,10 @@ for arg in "$@"; do
     --status)
       docker ps --filter "name=^${NAME}$" --format "{{.Status}}"
       docker inspect "$NAME" --format 'exit={{.State.ExitCode}} oom={{.State.OOMKilled}} finished={{.State.FinishedAt}}' 2>/dev/null
+      "$(dirname "${BASH_SOURCE[0]}")/scripts/wait_comfyui.sh" --quick --address "localhost:${PORT}" \
+        && echo "api: answering" || echo "api: not answering"
       exit 0 ;;
-    -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
     *) echo "unknown argument: $arg (try --help)" >&2; exit 1 ;;
   esac
 done
@@ -55,7 +60,6 @@ if docker ps -a --format '{{.Names}}' | grep -qx "$NAME"; then
 fi
 
 if [[ $BUILD -eq 1 ]]; then
-  here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   docker build -t "$IMAGE" -f "$here/docker/comfyui/Dockerfile" "$here/docker/comfyui"
 fi
 
@@ -102,3 +106,8 @@ echo
 echo "ComfyUI: http://localhost:${PORT}  (LAN: http://$(hostname -I 2>/dev/null | awk '{print $1}'):${PORT})"
 echo "Logs:    docker logs -f $NAME"
 echo "Stop:    docker stop $NAME"
+
+# `docker run -d` returns long before the HTTP API answers (~25s, plus model
+# loading). Block here so a caller can queue a job immediately after starting
+# the server instead of racing it.
+COMFYUI_ADDRESS="localhost:${PORT}" "$here/scripts/wait_comfyui.sh"

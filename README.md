@@ -615,6 +615,7 @@ scripts/
   check_pbr.py              - Gate the derived PBR maps (sign convention, wrapping)
   check_pbr_materials.py    - Score the PBR presets against reference materials
   check_size.py             - Gate --size/--count against every workflow graph
+  wait_comfyui.sh           - Block until the server's HTTP API answers
 run_comfyui.sh           - Start ComfyUI on the server (docker run, no compose)
 docker/comfyui/          - Dockerfile for the ComfyUI image (no official image exists)
 workflows/               - ComfyUI workflow JSON files
