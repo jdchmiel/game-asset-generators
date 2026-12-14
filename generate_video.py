@@ -139,6 +139,23 @@ def wait_for_completion(ws, client_id, prompt_id, timeout=1800):
     ws.settimeout(10.0)
     start = time.monotonic()
 
+    def finished():
+        """Return the frames if the server has recorded them, else None.
+
+        ComfyUI pushes a `status` message the moment the socket opens, and its
+        queue is empty until our prompt lands in it -- so `queue_remaining == 0`
+        fires immediately, long before the work is done. Every exit path must
+        therefore confirm the history actually holds output instead of trusting
+        the event, or the caller sees "No frames found".
+        """
+        try:
+            history = get_history(client_id, prompt_id)
+        except Exception as exc:  # server may be mid-write; retry next loop
+            log.debug("history poll failed: %s", exc)
+            return None
+        frames = extract_all_images_from_history(history, prompt_id)
+        return frames or None
+
     while True:
         if time.monotonic() - start > timeout:
             raise TimeoutError(f"Timed out waiting for ComfyUI after {timeout}s")
@@ -147,10 +164,9 @@ def wait_for_completion(ws, client_id, prompt_id, timeout=1800):
             out = ws.recv()
         except websocket.WebSocketTimeoutException:
             log.debug("WS timeout, polling history")
-            history = get_history(client_id, prompt_id)
-            entry = history.get(prompt_id)
-            if entry and entry.get("status", {}).get("status_str") == "success":
-                return extract_all_images_from_history(history, prompt_id)
+            frames = finished()
+            if frames:
+                return frames
             continue
         except Exception:
             continue
@@ -162,15 +178,20 @@ def wait_for_completion(ws, client_id, prompt_id, timeout=1800):
         msg_type = message.get("type", "")
 
         if msg_type == "execution_error":
-            raise RuntimeError(f"ComfyUI error: {message.get('data')}")
+            data = message.get("data", {})
+            raise RuntimeError(
+                "ComfyUI error in node %s (%s): %s"
+                % (data.get("node_id"), data.get("node_type"), data.get("message"))
+            )
 
         if msg_type == "executing":
             data = message.get("data", {})
             if data.get("node") is None and data.get("prompt_id") == prompt_id:
                 log.info("Execution finished for %s", prompt_id)
                 time.sleep(1)
-                history = get_history(client_id, prompt_id)
-                return extract_all_images_from_history(history, prompt_id)
+                frames = finished()
+                if frames:
+                    return frames
 
         if msg_type == "status":
             remaining = (message.get("data", {})
@@ -179,8 +200,45 @@ def wait_for_completion(ws, client_id, prompt_id, timeout=1800):
                                .get("queue_remaining", -1))
             if remaining == 0:
                 time.sleep(2)
-                history = get_history(client_id, prompt_id)
-                return extract_all_images_from_history(history, prompt_id)
+                frames = finished()
+                if frames:
+                    return frames
+
+
+def upload_image_to_comfyui(image_path, client_id):
+    """Upload an image to ComfyUI's input directory.
+
+    LoadImage's `image` input is a filename in the server's input dir, not the
+    image bytes -- handing it base64 fails validation with "Invalid image file".
+    Returns the filename ComfyUI stored it under.
+    """
+    filename = os.path.basename(image_path)
+    with open(image_path, "rb") as f:
+        image_data = f.read()
+
+    url = f"http://{COMFYUI_SERVER_ADDRESS}/upload/image"
+    boundary = f"----FormBoundary{client_id}"
+    body = (
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="image"; filename="{filename}"\r\n'
+        f"Content-Type: application/octet-stream\r\n"
+        f"\r\n"
+    ).encode("utf-8") + image_data + f"\r\n--{boundary}--\r\n".encode("utf-8")
+
+    req = urllib.request.Request(
+        url,
+        data=body,
+        headers={
+            "Content-Type": f"multipart/form-data; boundary={boundary}",
+            "X-Comfy-Client-ID": client_id,
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        result = json.loads(resp.read().decode("utf-8"))
+    name = result.get("name", filename)
+    log.info("Uploaded %s -> %s", filename, name)
+    return name
 
 
 def download_image(filename, subfolder, type_):
@@ -367,18 +425,18 @@ def generate_video(base_image_path, motion_prompt, output_dir=None,
         workflow[frame_node]["inputs"]["length"] = frames
         log.info("Frames: %d (%.1fs at %dfps)", frames, frames / fps, fps)
 
-    # Set base image — encode as base64 for ComfyUI
-    with open(base_image_path, "rb") as f:
-        img_bytes = f.read()
-    import base64
-    img_b64 = base64.b64encode(img_bytes).decode("ascii")
-    image_node = meta.get("image_node")
-    if image_node:
-        workflow[image_node]["inputs"]["image"] = img_b64
-        log.info("Base image: %s (%d bytes)", base_image_path, len(img_bytes))
-
     # Connect to ComfyUI
     client_id = str(uuid.uuid4())
+
+    # Set base image — ComfyUI wants a file it already holds, so upload it and
+    # reference the returned name.
+    image_node = meta.get("image_node")
+    if image_node:
+        workflow[image_node]["inputs"]["image"] = upload_image_to_comfyui(
+            base_image_path, client_id
+        )
+        log.info("Base image: %s", base_image_path)
+
     ws_url = f"ws://{COMFYUI_SERVER_ADDRESS}/ws?client_id={client_id}"
     log.info("Connecting to %s", ws_url)
     ws = websocket.WebSocket()
