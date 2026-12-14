@@ -41,6 +41,13 @@ Any `SeamlessTile` / `MakeCircularVAE` node in a workflow is rewritten by
 `generate_asset.py --tiling`, so tiling nodes do not need to be declared in
 `_meta`. Their baked-in `tiling` value is the default when the flag is omitted.
 
+`generate_asset.py --size` likewise finds size-bearing nodes by `class_type`
+(`RESIZE_NODES` in `generate_asset.py`) rather than by `_meta`, and patches them
+alongside `latent_node`. If a new workflow resizes through a node class that is
+not listed there, add it to `RESIZE_NODES` -- otherwise `--size` changes the
+composition while the file on disk stays at the node's baked-in size.
+`uv run scripts/check_size.py` fails when a size-bearing node is left behind.
+
 ### Animation workflow `_meta` fields
 
 Workflows used by `generate_animation.py` have additional `_meta` fields:

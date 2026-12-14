@@ -102,6 +102,22 @@ TILING_MODES = {
 # must agree or the model wraps on one axis and the VAE on the other.
 TILING_NODE_TYPES = ("SeamlessTile", "MakeCircularVAE")
 
+# Nodes that resize the image on its way to the SaveImage node. --size has to
+# rewrite these too, not just the latent: the graph's own resize decides what
+# lands on disk, so patching only the latent changes the composition but not
+# the output size. ImageScaleBy is deliberately absent - it takes a scale
+# factor rather than a size, so there is nothing to pin.
+RESIZE_NODES = {
+    "ImageScale": ("width", "height"),
+    "PixelArtDetectorSave": ("resize_w", "resize_h"),
+}
+
+# Generation dimensions are rounded up to this multiple: the VAE downsamples by
+# 8 and SD1.5 was trained on 64px latent blocks, so an arbitrary size either
+# fails or drifts.
+SIZE_STEP = 64
+MAX_GEN_DIM = 2048
+
 # Suffixes for a derived 3D material set, in the order the game loads them.
 # "_rough" rather than "_roughness" to match the convention the consumer
 # (cave-crawler's texture loader) expects: wall_albedo / wall_normal / wall_rough.
@@ -139,6 +155,88 @@ log = logging.getLogger(__name__)
 def _round64(n):
     """Round to nearest multiple of 64, minimum 64."""
     return max(64, round(n / 64) * 64)
+
+
+def parse_size(spec, max_gen=MAX_GEN_DIM):
+    """Parse a --size spec like "256x256" or "512 X 256" into (gen_w, gen_h).
+
+    Both dimensions are rounded up to SIZE_STEP, because the VAE downsamples by
+    8 and SD1.5 was trained on 64px latent blocks: an arbitrary size either
+    fails outright or drifts to whatever the server rounds to.
+
+    Raises ValueError with the accepted form if the spec is unusable.
+    """
+    parts = spec.lower().replace("*", "x").replace(",", " ").split()
+    if len(parts) == 1:
+        parts = parts[0].split("x")
+    if len(parts) != 2:
+        raise ValueError(f"Invalid size {spec!r}. Use WIDTHxHEIGHT, e.g. 256x256.")
+    try:
+        w, h = (int(p) for p in parts)
+    except ValueError:
+        raise ValueError(f"Invalid size {spec!r}. Width and height must be integers.")
+    if w < SIZE_STEP or h < SIZE_STEP:
+        raise ValueError(f"Size {spec!r}: both dimensions must be at least "
+                         f"{SIZE_STEP} (the latent grid is 8x downsampled).")
+    if w > max_gen or h > max_gen:
+        raise ValueError(f"Size {spec!r}: dimensions are capped at {max_gen}.")
+
+    gen_w = ((w + SIZE_STEP - 1) // SIZE_STEP) * SIZE_STEP
+    gen_h = ((h + SIZE_STEP - 1) // SIZE_STEP) * SIZE_STEP
+    if (gen_w, gen_h) != (w, h):
+        log.info("Size %dx%d rounded up to %dx%d (multiples of %d)",
+                 w, h, gen_w, gen_h, SIZE_STEP)
+    return (gen_w, gen_h)
+
+
+def apply_size(workflow, meta, gen_w, gen_h):
+    """Point every size-bearing node in the graph at (gen_w, gen_h).
+
+    The latent alone is not enough: a workflow's own ImageScale /
+    PixelArtDetectorSave nodes sit between the sampler and the SaveImage node,
+    so they decide what actually lands on disk. Patching only the latent would
+    change the composition while leaving the output size unchanged.
+
+    Returns (patched_latent, patched_resize_nodes).
+    """
+    latent_node = meta.get("latent_node")
+    if latent_node and latent_node in workflow:
+        workflow[latent_node]["inputs"]["width"] = gen_w
+        workflow[latent_node]["inputs"]["height"] = gen_h
+    else:
+        # controlnet_animation takes its size from VAEEncode on the base image
+        # and hunyuanvideo_i2v from the source frame, so there is nothing here
+        # to resize; the generation follows the input image instead.
+        log.warning("Workflow %s has no latent_node - its resolution follows the "
+                    "input image, so --size only affects resize nodes",
+                    meta.get("name", "?"))
+
+    resized = []
+    for node_id, node in workflow.items():
+        fields = RESIZE_NODES.get(node.get("class_type"))
+        if not fields:
+            continue
+        w_field, h_field = fields
+        if w_field not in node["inputs"] or h_field not in node["inputs"]:
+            continue
+        node["inputs"][w_field] = gen_w
+        node["inputs"][h_field] = gen_h
+        resized.append(f"{node_id}:{node['class_type']}")
+
+    return (latent_node if latent_node in workflow else None), resized
+
+
+def output_stem(timestamp, safe_prompt, variant=0):
+    """Base filename for one variant's outputs.
+
+    A --count batch runs inside a single second, so the timestamp alone is not
+    unique and variant 2 would overwrite variant 1. Only a batch gets a suffix:
+    a single run keeps the historical filename.
+    """
+    stem = f"{timestamp}_{safe_prompt}"
+    if variant:
+        stem += f"_{variant:02d}"
+    return stem
 
 
 def calc_generation_size(target_w, target_h, preferred_min=512, max_gen=1024):
@@ -852,13 +950,16 @@ def resize_image(image_bytes, target_width, target_height, palette_colors=256):
 def generate_asset(prompt, output_dir=None, seed=None,
                      palette_colors=32, workflow_name=DEFAULT_WORKFLOW,
                      tiling=None, template_name=None, alpha=False,
-                     alpha_tolerance=30, pbr=False, pbr_strength=1.0):
-    """Generate a sprite via ComfyUI, save original + multiple resized versions.
+                     alpha_tolerance=30, pbr=False, pbr_strength=1.0,
+                     size=None, count=1):
+    """Generate one or more sprites via ComfyUI, saving the requested variants.
 
     Args:
         prompt: The asset description (e.g. "pixel art medieval sword").
         output_dir: Where to save the image. Defaults to OUTPUT_DIR.
-        seed: Optional fixed seed for reproducibility. None = randomize.
+        seed: Optional fixed seed for reproducibility. None = randomize. With
+            count > 1 this is the *first* seed and each variant increments it,
+            so a batch is reproducible from one number.
         palette_colors: Max colors in the quantized palette (default 32).
         workflow_name: Which workflow to use (e.g. "texture_tile", "pixart_character").
         tiling: Tiling axis override ("none", "x", "y", "xy"). None keeps the
@@ -873,13 +974,41 @@ def generate_asset(prompt, output_dir=None, seed=None,
         pbr: Also derive a 3D material map set (albedo, normal, roughness,
             height, ao) from the albedo and write it at the generation size.
         pbr_strength: Bump amplitude multiplier for the derived normal map.
+        size: "WIDTHxHEIGHT" generation size. None uses the workflow's
+            preferred_min as a square. Rounded up to multiples of 64.
+        count: How many variants to generate in one call (default 1).
 
     Returns:
-        List of paths to all saved image files.
+        List of paths to all saved image files, for every variant.
     """
+    if count < 1:
+        raise ValueError(f"count must be at least 1, got {count}")
     output_dir = output_dir or OUTPUT_DIR
     os.makedirs(output_dir, exist_ok=True)
 
+    # Fail fast on a bad workflow name or size, before paying for a generation.
+    load_workflow(workflow_name)
+    gen_size = parse_size(size) if size else None
+
+    paths = []
+    for i in range(count):
+        # A fixed seed means a reproducible batch: variant i uses seed + i.
+        # Without one, every variant draws its own random seed anyway.
+        variant_seed = None if seed is None else (seed + i) % (2 ** 32)
+        paths.extend(_generate_one(
+            prompt, output_dir, variant_seed,
+            palette_colors=palette_colors, workflow_name=workflow_name,
+            tiling=tiling, template_name=template_name, alpha=alpha,
+            alpha_tolerance=alpha_tolerance, pbr=pbr, pbr_strength=pbr_strength,
+            gen_size=gen_size, variant=(i + 1 if count > 1 else 0),
+        ))
+    return paths
+
+
+def _generate_one(prompt, output_dir, seed, *, palette_colors, workflow_name,
+                  tiling, template_name, alpha, alpha_tolerance, pbr,
+                  pbr_strength, gen_size=None, variant=0):
+    """Run one generation and write its outputs. See generate_asset()."""
     # Load workflow with metadata
     workflow, meta = load_workflow(workflow_name)
     prompt_node = meta["prompt_node"]
@@ -888,12 +1017,17 @@ def generate_asset(prompt, output_dir=None, seed=None,
     template_name = template_name or meta.get("prompt_template", "texture")
     preferred_min = meta.get("preferred_min", 512)
 
-    # Set latent dimensions to a square based on preferred_min (SDXL=1024, SD1.5=512)
-    latent_node = meta.get("latent_node")
-    if latent_node:
-        workflow[latent_node]["inputs"]["width"] = preferred_min
-        workflow[latent_node]["inputs"]["height"] = preferred_min
-        log.info("Generating at %sx%s (preferred_min=%s)", preferred_min, preferred_min, preferred_min)
+    # Generation size: an explicit --size, otherwise the workflow's preferred
+    # minimum as a square (SDXL=1024, SD1.5=512).
+    if gen_size:
+        gen_w, gen_h = gen_size
+    else:
+        gen_w = gen_h = preferred_min
+    latent_node, resized_nodes = apply_size(workflow, meta, gen_w, gen_h)
+    log.info("Generating at %dx%d%s", gen_w, gen_h,
+             f" (resize nodes: {', '.join(resized_nodes)})" if resized_nodes else "")
+    if variant:
+        log.info("Variant %d", variant)
 
     # Override tiling axis if the caller asked (3D surfaces need both axes)
     if tiling is not None:
@@ -956,7 +1090,8 @@ def generate_asset(prompt, output_dir=None, seed=None,
         # paying for another generation.
         ts = time.strftime("%Y%m%d_%H%M%S")
         safe_prompt = prompt.replace(" ", "_").replace(",", "_")[:50]
-        original_name = f"{ts}_{safe_prompt}_original.png"
+        stem = output_stem(ts, safe_prompt, variant)
+        original_name = f"{stem}_original.png"
         original_path = os.path.join(output_dir, original_name)
         with open(original_path, "wb") as f:
             f.write(image_bytes)
@@ -970,7 +1105,7 @@ def generate_asset(prompt, output_dir=None, seed=None,
                 log.warning("Alpha: falling back to opaque output")
             else:
                 work_bytes = keyed
-                alpha_name = f"{ts}_{safe_prompt}_alpha.png"
+                alpha_name = f"{stem}_alpha.png"
                 alpha_path = os.path.join(output_dir, alpha_name)
                 with open(alpha_path, "wb") as f:
                     f.write(keyed)
@@ -985,7 +1120,7 @@ def generate_asset(prompt, output_dir=None, seed=None,
                      ", ".join(tiled_axes))
         else:
             cropped_bytes = crop_to_subject(work_bytes)
-            cropped_name = f"{ts}_{safe_prompt}_cropped.png"
+            cropped_name = f"{stem}_cropped.png"
             cropped_path = os.path.join(output_dir, cropped_name)
             with open(cropped_path, "wb") as f:
                 f.write(cropped_bytes)
@@ -1005,7 +1140,7 @@ def generate_asset(prompt, output_dir=None, seed=None,
             maps = derive_pbr_maps(albedo_bytes, strength=pbr_strength,
                                    tiling=preserves_seam)
             for suffix in PBR_MAP_SUFFIXES:
-                map_name = f"{ts}_{safe_prompt}_{suffix}.png"
+                map_name = f"{stem}_{suffix}.png"
                 map_path = os.path.join(output_dir, map_name)
                 with open(map_path, "wb") as f:
                     f.write(maps[suffix])
@@ -1023,7 +1158,7 @@ def generate_asset(prompt, output_dir=None, seed=None,
             paths.append(cropped_path)
         for w, h in RESOLUTION_PRESETS:
             resized = resize_image(cropped_bytes, w, h, palette_colors)
-            out_name = f"{ts}_{safe_prompt}_{w}x{h}.png"
+            out_name = f"{stem}_{w}x{h}.png"
             out_path = os.path.join(output_dir, out_name)
             with open(out_path, "wb") as f:
                 f.write(resized)
@@ -1101,12 +1236,30 @@ def main():
                         help="Bump amplitude for the derived normal map "
                              "(default: %(default).1f). Raise for a chunkier "
                              "surface, lower for a subtle one.")
+    parser.add_argument("--size", metavar="WxH", default=None,
+                        help="Generation size as WxH, e.g. 512x256 (default: the "
+                             "workflow's own size). Rounded up to a multiple of "
+                             "%d; both dimensions must be between %d and %d. "
+                             "Patches the latent image and any resize nodes in the "
+                             "graph, so the files on disk match. Animation and "
+                             "video workflows take their size from the input "
+                             "image, so only their resize nodes move."
+                             % (SIZE_STEP, SIZE_STEP, MAX_GEN_DIM))
+    parser.add_argument("--count", type=int, default=1, metavar="N",
+                        help="Generate N variants of the prompt (default: %(default)d). "
+                             "Each variant gets its own seed and its own set of "
+                             "output files, so nothing is overwritten. With -s the "
+                             "seeds are seed, seed+1, ... so a batch is reproducible.")
     parser.add_argument("-v", "--verbose", action="store_true",
                         help="Enable debug logging")
     args = parser.parse_args()
 
     if args.verbose:
         logging.getLogger().setLevel(logging.DEBUG)
+
+    if args.count < 1:
+        log.error("--count must be at least 1")
+        sys.exit(1)
 
     template = args.template
     tiling = args.tiling
@@ -1127,10 +1280,14 @@ def main():
                                palette_colors=args.palette, workflow_name=workflow_name,
                                tiling=tiling, template_name=template,
                                alpha=args.alpha, alpha_tolerance=args.alpha_tolerance,
-                               pbr=pbr, pbr_strength=args.pbr_strength)
+                               pbr=pbr, pbr_strength=args.pbr_strength,
+                               size=args.size, count=args.count)
         print(f"\nOK: Generated {len(paths)} files:")
         for p in paths:
             print(f"  {p}")
+    except ValueError as e:
+        log.error("%s", e)
+        sys.exit(1)
     except Exception as e:
         log.error("Failed: %s", e)
         sys.exit(1)

@@ -286,6 +286,39 @@ reflect-edged path pushed it to 1.64×. Where wrapping does not help, the albedo
 itself is what fails to wrap — a derived map cannot be more periodic than the
 pixels it came from, so run `check_tiling.py` on the albedo first.
 
+### Output size and batches (`--size`, `--count`)
+
+```bash
+# A wide banner texture instead of the workflow's default square
+python generate_asset.py "distant mountain silhouette" --size 768x256
+
+# Four candidates to pick from, then keep the best
+python generate_asset.py "goblin thief" -w pixart_character --count 4
+python generate_asset.py "goblin thief" -w pixart_character --count 4 -s 100
+```
+
+`--size WxH` sets the generation size. Dimensions are rounded **up** to a
+multiple of 64 (the VAE downsamples by 8, and SD1.5 was trained on 64px latent
+blocks), and each side is capped at 2048. Both the latent image and any resize
+nodes in the graph are patched, so the PNG on disk is really the size you
+asked for — patching only the latent would change the composition and leave the
+output at the node's hard-coded size.
+
+Two workflows (`controlnet_animation`, `hunyuanvideo_i2v`) have no latent node:
+their resolution follows the input image or video frame, so `--size` only moves
+their resize nodes and a warning says so.
+
+`--count N` generates N variants. Each gets its own seed and its own set of
+files (`..._01_original.png`, `..._02_original.png`, …), so nothing is
+overwritten. Pass `-s` and the seeds become `seed`, `seed+1`, … which makes the
+whole batch reproducible. Variants are separate requests rather than a
+`batch_size` bump, because the server returns one image per history entry and a
+batch would only download the first.
+
+```bash
+uv run scripts/check_size.py   # --size reaches every size-bearing node
+```
+
 ### Animation generation
 
 ```bash
@@ -335,7 +368,8 @@ outputs/20260614_120000_knight_warrior/
 usage: python generate_asset.py [-h] [-w WORKFLOW] [-o OUTPUT_DIR] [-s SEED] [-p N]
                                 [--tiling {none,x,y,xy}] [--template NAME] [--surface]
                                 [--alpha] [--alpha-tolerance N]
-                                [--pbr | --no-pbr] [--pbr-strength N] [-v] prompt
+                                [--pbr | --no-pbr] [--pbr-strength N]
+                                [--size WxH] [--count N] [-v] prompt
 
 positional arguments:
   prompt                Asset description, e.g. 'pixel art sword'
@@ -357,6 +391,10 @@ options:
   --pbr, --no-pbr       Derive albedo/normal/rough/height/ao maps from the
                         output. Implied by --surface; use --no-pbr to opt out.
   --pbr-strength N      Scale the derived normal map's tilt (default: 1.0)
+  --size WxH            Generation size, e.g. 512x256. Rounded up to a multiple
+                        of 64; 64-2048 per side. Default: the workflow's own size.
+  --count N             Generate N variants, each with its own seed and files
+                        (default: 1)
   -v, --verbose         Debug logging
 ```
 
@@ -454,6 +492,7 @@ scripts/
   check_tiling.py           - Measure whether a texture really wraps on each axis
   check_alpha.py            - Gate the --alpha keyer against a known-answer sprite
   check_pbr.py              - Gate the derived PBR maps (sign convention, wrapping)
+  check_size.py             - Gate --size/--count against every workflow graph
 run_comfyui.sh           - Start ComfyUI on the server (docker run, no compose)
 docker/comfyui/          - Dockerfile for the ComfyUI image (no official image exists)
 workflows/               - ComfyUI workflow JSON files
