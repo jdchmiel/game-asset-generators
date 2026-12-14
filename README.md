@@ -157,6 +157,26 @@ python generate_asset.py "dirt ground with grass tufts" -w texture_tile
 python generate_asset.py "stone brick wall with mortar cracks" -w texture_tile -p 16
 ```
 
+### 3D surface materials
+
+A side-scroller texture only has to repeat horizontally. A texture on a 3D
+surface is sampled in both directions and is lit by the engine, so it needs a
+flat non-directional albedo that wraps on both axes:
+
+```bash
+python generate_asset.py "weathered wooden plank" --surface
+python generate_asset.py "rusty metal plate" --surface -s 42
+
+# Verify it actually wraps on both axes
+./scripts/check_tiling.py outputs/
+```
+
+`--surface` selects the `texture_3d` workflow (768x768, xy tiling) and the
+`texture_3d` template (flat orthographic, no baked lighting). Pass `-w`,
+`--template`, or `--tiling` to override any one part of it. See
+[workflows/README.md](workflows/README.md#tiling-axes) for the axis semantics
+and the measured seam numbers.
+
 ### Character generation
 
 ```bash
@@ -209,16 +229,22 @@ outputs/20260614_120000_knight_warrior/
 
 **generate_asset.py**
 ```
-usage: python generate_asset.py [-h] [-w WORKFLOW] [-o OUTPUT_DIR] [-s SEED] [-p N] [-v] prompt
+usage: python generate_asset.py [-h] [-w WORKFLOW] [-o OUTPUT_DIR] [-s SEED] [-p N]
+                                [--tiling {none,x,y,xy}] [--template NAME] [--surface] [-v] prompt
 
 positional arguments:
   prompt                Asset description, e.g. 'pixel art sword'
 
 options:
-  -w, --workflow        Workflow: texture_tile, pixart_character
+  -w, --workflow        Workflow: texture_tile, texture_3d, pixart_character
   -o, --output-dir      Output directory (default: ./outputs)
   -s, --seed            Fixed seed for reproducibility
   -p, --palette N       Max colors (default: 32). Lower = more retro.
+  --tiling {none,x,y,xy}
+                        Which axes the texture must repeat on. Overrides the
+                        workflow file; no-op on workflows with no tiling node.
+  --template NAME       Prompt template instead of the workflow's default
+  --surface             3D material preset: texture_3d workflow + template + xy tiling
   -v, --verbose         Debug logging
 ```
 

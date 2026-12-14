@@ -73,7 +73,34 @@ PROMPT_TEMPLATES = {
         "16-bit platformer style, crisp macro pixels, clean details, "
         "clear silhouette, transparent background"
     ),
+    # For 3D surfaces. The engine supplies lighting, so the albedo must be flat
+    # and non-directional: any baked highlight or shadow reads as a wrong-moving
+    # light when the camera orbits. Deliberately the opposite of the "texture"
+    # template above, which asks for a horizontal-only repeating pattern.
+    "texture_3d": (
+        "(seamless tileable material texture:1.3), "
+        "{user_prompt}, "
+        "top-down flat orthographic view, "
+        "even diffuse lighting, flat albedo map, "
+        "no shadows, no highlights, no specular, no perspective, "
+        "no vignette, no baked lighting, uniform across the whole image, "
+        "tileable in both axes, game material texture"
+    ),
 }
+
+# --tiling values accepted by the CLI, mapped to the enum the SeamlessTile and
+# MakeCircularVAE nodes actually take (verified against the live server's
+# /object_info: enable | x_only | y_only | disable).
+TILING_MODES = {
+    "none": "disable",
+    "x": "x_only",
+    "y": "y_only",
+    "xy": "enable",
+}
+
+# Nodes whose "tiling" input the --tiling flag rewrites. Both nodes of a pair
+# must agree or the model wraps on one axis and the VAE on the other.
+TILING_NODE_TYPES = ("SeamlessTile", "MakeCircularVAE")
 
 logging.basicConfig(
     level=logging.INFO,
@@ -151,6 +178,40 @@ def load_workflow(name):
 
     log.info("Loaded workflow '%s': %s", name, meta.get("description", "<no description>"))
     return data, meta
+
+
+def apply_tiling(workflow, mode):
+    """Set the tiling axis on every SeamlessTile / MakeCircularVAE node.
+
+    *mode* is a CLI name from TILING_MODES ("none", "x", "y", "xy"). Returns the
+    list of node ids that were changed, so the caller can log or warn.
+
+    Both nodes of the pair have to agree: SeamlessTile wraps the model's
+    attention on the chosen axes and MakeCircularVAE wraps the decode on the
+    same axes. Mismatched settings leave a visible seam on one axis.
+    """
+    if mode not in TILING_MODES:
+        raise ValueError(
+            f"Invalid tiling mode {mode!r}. Choose from: "
+            + ", ".join(sorted(TILING_MODES))
+        )
+    value = TILING_MODES[mode]
+    touched = []
+    for node_id, node in workflow.items():
+        if node.get("class_type") not in TILING_NODE_TYPES:
+            continue
+        if "tiling" not in node.get("inputs", {}):
+            continue
+        node["inputs"]["tiling"] = value
+        touched.append(node_id)
+    if not touched:
+        log.warning(
+            "--tiling %s had no effect: this workflow has no %s node",
+            mode, " / ".join(TILING_NODE_TYPES),
+        )
+    else:
+        log.info("Tiling: %s → %r on node(s) %s", mode, value, ", ".join(touched))
+    return touched
 
 
 # ---------------------------------------------------------------------------
@@ -400,7 +461,8 @@ def resize_image(image_bytes, target_width, target_height, palette_colors=256):
 # ---------------------------------------------------------------------------
 
 def generate_asset(prompt, output_dir=None, seed=None,
-                     palette_colors=32, workflow_name=DEFAULT_WORKFLOW):
+                     palette_colors=32, workflow_name=DEFAULT_WORKFLOW,
+                     tiling=None, template_name=None):
     """Generate a sprite via ComfyUI, save original + multiple resized versions.
 
     Args:
@@ -409,6 +471,10 @@ def generate_asset(prompt, output_dir=None, seed=None,
         seed: Optional fixed seed for reproducibility. None = randomize.
         palette_colors: Max colors in the quantized palette (default 32).
         workflow_name: Which workflow to use (e.g. "texture_tile", "pixart_character").
+        tiling: Tiling axis override ("none", "x", "y", "xy"). None keeps the
+            value baked into the workflow file.
+        template_name: Prompt template override (e.g. "texture_3d"). None uses
+            the workflow's _meta prompt_template.
 
     Returns:
         List of paths to all saved image files.
@@ -421,7 +487,7 @@ def generate_asset(prompt, output_dir=None, seed=None,
     prompt_node = meta["prompt_node"]
     seed_node = meta["seed_node"]
     seed_field = meta.get("seed_field", "seed")
-    template_name = meta.get("prompt_template", "texture")
+    template_name = template_name or meta.get("prompt_template", "texture")
     preferred_min = meta.get("preferred_min", 512)
 
     # Set latent dimensions to a square based on preferred_min (SDXL=1024, SD1.5=512)
@@ -430,6 +496,21 @@ def generate_asset(prompt, output_dir=None, seed=None,
         workflow[latent_node]["inputs"]["width"] = preferred_min
         workflow[latent_node]["inputs"]["height"] = preferred_min
         log.info("Generating at %sx%s (preferred_min=%s)", preferred_min, preferred_min, preferred_min)
+
+    # Override tiling axis if the caller asked (3D surfaces need both axes)
+    if tiling is not None:
+        apply_tiling(workflow, tiling)
+
+    # What the graph will actually do, after any override. A tiled image is
+    # full-bleed by construction, so cropping it would move the wrapped edge
+    # away from the image border and reintroduce the seam the tiling removed.
+    tiled_axes = sorted(
+        node["inputs"].get("tiling")
+        for node in workflow.values()
+        if node.get("class_type") in TILING_NODE_TYPES
+        and node["inputs"].get("tiling") not in (None, "disable")
+    )
+    preserves_seam = bool(tiled_axes)
 
     # Build prompt from template
     template = PROMPT_TEMPLATES.get(template_name, PROMPT_TEMPLATES["texture"])
@@ -474,16 +555,26 @@ def generate_asset(prompt, output_dir=None, seed=None,
             f.write(image_bytes)
         log.info("Saved original: %s (%d bytes)", original_path, len(image_bytes))
 
-        # Crop to subject (removes empty background)
-        cropped_bytes = crop_to_subject(image_bytes)
-        cropped_name = f"{ts}_{safe_prompt}_cropped.png"
-        cropped_path = os.path.join(output_dir, cropped_name)
-        with open(cropped_path, "wb") as f:
-            f.write(cropped_bytes)
-        log.info("Saved cropped: %s (%d bytes)", cropped_path, len(cropped_bytes))
+        # Crop to subject (removes empty background). Skipped for tiled
+        # textures: they have no background, and cropping shifts the wrapped
+        # edge off the image border, which breaks the seam.
+        if preserves_seam:
+            cropped_bytes = image_bytes
+            log.info("Skipping subject crop: texture is tiled (%s), cropping would break the seam",
+                     ", ".join(tiled_axes))
+        else:
+            cropped_bytes = crop_to_subject(image_bytes)
+            cropped_name = f"{ts}_{safe_prompt}_cropped.png"
+            cropped_path = os.path.join(output_dir, cropped_name)
+            with open(cropped_path, "wb") as f:
+                f.write(cropped_bytes)
+            log.info("Saved cropped: %s (%d bytes)", cropped_path, len(cropped_bytes))
 
-        # Generate all standard pixel-art sizes from cropped image
-        paths = [original_path, cropped_path]
+        # Generate all standard pixel-art sizes from the cropped image (the
+        # uncropped original when the texture is tiled)
+        paths = [original_path]
+        if not preserves_seam:
+            paths.append(cropped_path)
         for w, h in RESOLUTION_PRESETS:
             resized = resize_image(cropped_bytes, w, h, palette_colors)
             out_name = f"{ts}_{safe_prompt}_{w}x{h}.png"
@@ -515,8 +606,9 @@ def main():
         )
     )
     parser.add_argument("prompt", help="Asset description, e.g. 'pixel art sword'")
-    parser.add_argument("-w", "--workflow", default=DEFAULT_WORKFLOW,
-                        help=f"Workflow to use (default: %(default)s). "
+    parser.add_argument("-w", "--workflow", default=None,
+                        help=f"Workflow to use (default: {DEFAULT_WORKFLOW}, or "
+                             f"texture_3d with --surface). "
                              f"Available: {', '.join(available)}")
     parser.add_argument("-o", "--output-dir", default=OUTPUT_DIR,
                         help="Output directory (default: %(default)s)")
@@ -526,6 +618,22 @@ def main():
                         metavar="N",
                         help="Max colors in the output palette (default: %(default)d). "
                              "Lower values (16-48) produce a more retro look.")
+    parser.add_argument("--tiling", choices=sorted(TILING_MODES), default=None,
+                        metavar="{none,x,y,xy}",
+                        help="Which axes the texture must repeat on. 'x' (the "
+                             "default baked into texture_tile) is right for a "
+                             "side-scroller; use 'xy' for a 3D surface, which is "
+                             "sampled in both directions. Overrides the workflow "
+                             "file; has no effect on workflows with no tiling node.")
+    parser.add_argument("--template", choices=sorted(PROMPT_TEMPLATES), default=None,
+                        help="Prompt template to use instead of the workflow's "
+                             "default. Available: " + ", ".join(sorted(PROMPT_TEMPLATES)))
+    parser.add_argument("--surface", action="store_true",
+                        help="Shortcut for a 3D material: the texture_3d workflow, "
+                             "--template texture_3d and --tiling xy. The engine "
+                             "supplies lighting, so the output is a flat "
+                             "non-directional albedo that wraps on both axes. An "
+                             "explicit -w/--template/--tiling overrides that part.")
     parser.add_argument("-v", "--verbose", action="store_true",
                         help="Enable debug logging")
     args = parser.parse_args()
@@ -533,9 +641,20 @@ def main():
     if args.verbose:
         logging.getLogger().setLevel(logging.DEBUG)
 
+    template = args.template
+    tiling = args.tiling
+    # --surface is a preset: it fills in anything the user did not name
+    # explicitly, and an explicit --template/--tiling/-w always wins.
+    if args.surface:
+        template = template or "texture_3d"
+        tiling = tiling or "xy"
+    workflow_name = args.workflow or (
+        "texture_3d" if args.surface and "texture_3d" in available else DEFAULT_WORKFLOW)
+
     try:
         paths = generate_asset(args.prompt, args.output_dir, args.seed,
-                               palette_colors=args.palette, workflow_name=args.workflow)
+                               palette_colors=args.palette, workflow_name=workflow_name,
+                               tiling=tiling, template_name=template)
         print(f"\nOK: Generated {len(paths)} files:")
         for p in paths:
             print(f"  {p}")

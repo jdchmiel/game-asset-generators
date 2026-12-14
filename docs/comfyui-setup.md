@@ -173,7 +173,7 @@ wheel is x86_64-only and built for CPython 3.10-3.12, so it needs a matching int
 
 ### 2d. SeamlessTile (tileable textures)
 
-Required by the `texture_tile` workflow. Provides `SeamlessTile`, `MakeCircularVAE`,
+Required by the `texture_tile` and `texture_3d` workflows. Provides `SeamlessTile`, `MakeCircularVAE`,
 `CircularVAEDecode`, and `OffsetImage` nodes.
 
 ```bash
@@ -236,7 +236,7 @@ export HF_HUB_CACHE=/tmp/hf_cache HF_HOME=/tmp/hf
 
 ### 3a. DreamShaper 8 (SD1.5 checkpoint) -- ~2GB
 
-Used by: `texture_tile`, `controlnet_animation`
+Used by: `texture_tile`, `texture_3d`, `controlnet_animation`
 
 The repo only ships `DreamShaper_8_pruned.safetensors` (there is no `DreamShaper_8.safetensors`
 file in `Lykon/DreamShaper`). The texture workflow references the pruned name and the
@@ -545,6 +545,10 @@ From the project directory on your development machine:
 ```bash
 # Test texture generation (SD1.5 + SeamlessTile)
 python generate_asset.py "dirt ground texture" -w texture_tile
+
+# Test 3D material generation (tiles on both axes, flat albedo)
+python generate_asset.py "weathered wooden plank" --surface
+./scripts/check_tiling.py outputs/    # both axes should report OK
 
 # Test character generation (SDXL + LoRA)
 python generate_asset.py "medieval knight warrior" -w pixart_character

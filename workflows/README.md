@@ -34,8 +34,12 @@ Each workflow file is a standard ComfyUI API-format workflow with a top-level `_
 | `seed_node` | yes | - | Node ID of the sampler (`KSampler` or `KSamplerAdvanced`) |
 | `seed_field` | no | `"seed"` | Use `"noise_seed"` for `KSamplerAdvanced` |
 | `latent_node` | no | - | Node ID of `EmptyLatentImage` (for resolution overrides) |
-| `prompt_template` | no | `"texture"` | Which prompt template to use (`"texture"`, `"character"`, `"animation"`) |
+| `prompt_template` | no | `"texture"` | Which prompt template to use (`"texture"`, `"texture_3d"`, `"character"`, `"animation"`) |
 | `preferred_min` | no | `512` | Min gen size: `512` for SD1.5, `1024` for SDXL |
+
+Any `SeamlessTile` / `MakeCircularVAE` node in a workflow is rewritten by
+`generate_asset.py --tiling`, so tiling nodes do not need to be declared in
+`_meta`. Their baked-in `tiling` value is the default when the flag is omitted.
 
 ### Animation workflow `_meta` fields
 
@@ -71,9 +75,73 @@ Workflows used by `generate_animation.py` have additional `_meta` fields:
 | Workflow | Model | Use case |
 |----------|-------|----------|
 | `texture_tile` | DreamShaper 8 (SD1.5) | Seamless x-tiling ground/background textures |
+| `texture_3d` | DreamShaper 8 (SD1.5) | Flat-albedo materials that tile on both axes, for 3D surfaces |
 | `pixart_character` | SDXL + pixel-art LoRA | Pixel art characters and enemies |
 | `controlnet_animation` | DreamShaper 8 (SD1.5) + ControlNet OpenPose | img2img animation frames with pose control |
 | `hunyuanvideo_i2v` | HunyuanVideo 1.5 (GGUF Q4) | Image-to-video animation via diffusion |
+
+## Tiling axes
+
+`SeamlessTile` (wraps the model's attention) and `MakeCircularVAE` (wraps the
+VAE decode) each take a `tiling` enum: `enable`, `x_only`, `y_only`, `disable`.
+`enable` means **both** axes; there is no separate `xy` value.
+
+`generate_asset.py --tiling {none,x,y,xy}` rewrites every tiling node in the
+loaded graph, so both nodes always agree. Mismatched settings leave a visible
+seam on one axis.
+
+| CLI | Node value | Use for |
+|-----|-----------|---------|
+| `none` | `disable` | One-off props, no repeat |
+| `x` | `x_only` | Side-scroller level strips (the `texture_tile` default) |
+| `y` | `y_only` | Vertical scrolls (waterfalls, scrolling elevators) |
+| `xy` | `enable` | 3D surfaces, sampled in both directions |
+
+`--surface` is a preset for 3D materials: it selects the `texture_3d` workflow,
+the `texture_3d` template, and `--tiling xy`. An explicit `-w`, `--template`, or
+`--tiling` overrides the corresponding part of the preset.
+
+Because a tiled texture is full-bleed by construction, `generate_asset()` skips
+`crop_to_subject()` when any tiling node is enabled — cropping would move the
+wrapped edge away from the image border and reintroduce the seam.
+
+### Measuring it
+
+```bash
+./scripts/check_tiling.py outputs/tiling_test/
+```
+
+An axis must pass two independent tests, both relative to the image itself —
+a busy texture differs a lot everywhere, so a raw edge number means nothing:
+
+1. **Seam vs internal jumps.** The wrap seam (last line against first line)
+   must be no worse than the `p90` of the image's own adjacent-line jumps, with
+   a `1.5 x p50` floor so a very uniform texture does not fail on a seam that
+   is still visually flat. This is the objective form of "looks continuous in a
+   tiled field": in a real tile the seam is just another internal jump.
+2. **Edge vs interior baseline.** `edge/baseline <= 0.75`, where baseline is
+   the mean difference between interior lines half an image apart.
+
+Measured on `mossy stone brick wall` at seed 42 (`seam/limit`, ratio):
+
+| `--tiling` | x | y |
+|-----------|---|---|
+| `xy` (`texture_3d`) | 8.0/12.5, 0.22 OK | 9.6/12.2, 0.23 OK |
+| `x` (`texture_tile` default) | 6.6/13.9, 0.25 OK | 46.0/30.2, 0.80 BAD |
+| `none` | 49.8/8.9, 1.07 BAD | 45.4/10.0, 0.81 BAD |
+
+The middle row is the signature of correct per-axis control: the x axis wraps
+and the y axis does not. The bottom row is the intentional negative control.
+
+Measure the `_original` output. The small presets are nearest-neighbor
+downsamples, and at 16x16 a 768px source is averaged over 48px blocks, so the
+edge block and its opposite are simply different content — the 16x16 preset
+fails the x axis even when the source tiles perfectly. That is the downsample,
+not the seam.
+
+`--preview DIR` writes a 4x4 tiled copy of each image for eyeballing. The
+numbers and the eye disagree sometimes: a seam can measure badly and still hide
+in busy detail, or measure well and read as a grid line on a smooth surface.
 
 ## Animation workflows
 

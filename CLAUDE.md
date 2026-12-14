@@ -55,7 +55,10 @@ bd close <id>         # Complete work
 ```bash
 uv sync                              # Install dependencies
 python generate_asset.py "test" -w texture_tile   # Smoke test (needs ComfyUI server)
+python generate_asset.py "test" --surface         # 3D material (xy tiling) smoke test
 python generate_animation.py "test" --generate-base --actions idle  # Animation smoke test
+./scripts/validate_workflows.py      # Check every workflow against the server's node list
+./scripts/check_tiling.py outputs/   # Measure whether textures really wrap on both axes
 ```
 
 No test suite yet. Manual smoke tests against the ComfyUI server are the quality gate.
@@ -102,6 +105,8 @@ No test suite yet. Manual smoke tests against the ComfyUI server are the quality
 | `pose_library.py` | Pose skeleton definitions and rendering |
 | `godot_export.py` | `animations.json` metadata generator |
 | `workflows/*.json` | ComfyUI workflow definitions |
+| `scripts/validate_workflows.py` | Check workflow node names/inputs against the live server |
+| `scripts/check_tiling.py` | Measure per-axis seam quality of generated textures |
 | `docs/comfyui-setup.md` | Server installation guide |
 | `docs/godot-integration.md` | Godot 4.x import guide |
 
@@ -112,4 +117,5 @@ No test suite yet. Manual smoke tests against the ComfyUI server are the quality
 - **Output naming:** `{timestamp}_{safe_prompt}_{size}.png` in `outputs/`
 - **Animation output:** `outputs/{timestamp}_{character}/{action}/spritesheet_{w}x{h}.png`
 - **Pose library** defines actions as arrays of skeleton poses with FPS metadata
+- **Tiling is per-axis** -- `SeamlessTile`/`MakeCircularVAE` take `enable` (both axes), `x_only`, `y_only`, `disable`. `--tiling` rewrites every tiling node so the pair agrees. Tiled output skips `crop_to_subject()`, which would shift the wrapped edge off the border
 - **All tracking via beads** -- `bd ready`, `bd create`, `bd close`
