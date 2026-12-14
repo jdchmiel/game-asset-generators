@@ -87,11 +87,17 @@ RUN_ARGS=(
   -e HF_HOME=/tmp/hf
 )
 
+# Extra ComfyUI arguments, appended after the image's fixed ENTRYPOINT args.
+# Handy for working around a bad default without rebuilding, e.g.
+#   EXTRA_ARGS="--enable-dynamic-vram" ./run_comfyui.sh
+# shellcheck disable=SC2206  # intentional word-splitting of a simple flag list
+EXTRA=(${EXTRA_ARGS:-})
+
 if [[ $FOREGROUND -eq 1 ]]; then
-  exec docker run "${RUN_ARGS[@]}" -it "$IMAGE"
+  exec docker run "${RUN_ARGS[@]}" -it "$IMAGE" "${EXTRA[@]}"
 fi
 
-docker run "${RUN_ARGS[@]}" -d "$IMAGE"
+docker run "${RUN_ARGS[@]}" -d "$IMAGE" "${EXTRA[@]}"
 echo
 echo "ComfyUI: http://localhost:${PORT}  (LAN: http://$(hostname -I 2>/dev/null | awk '{print $1}'):${PORT})"
 echo "Logs:    docker logs -f $NAME"

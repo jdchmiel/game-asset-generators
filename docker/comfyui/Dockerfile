@@ -74,6 +74,18 @@ RUN cd custom_nodes \
          fi; \
        done
 
+# Triton JIT-compiles a small C extension the first time a kernel is used, and
+# aborts the run with "Failed to find C compiler" if there is none. The
+# nvidia/cuda -runtime- base ships no compiler, and torch 2.14 routes some
+# plain ops (e.g. the bmm inside the Qwen-VL RoPE table) through Triton, so
+# HunyuanVideo text encoding died there. A separate layer (rather than joining
+# the apt line above) keeps every expensive layer below cached on rebuild.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        gcc \
+        libc6-dev \
+        python3-dev \
+    && rm -rf /var/lib/apt/lists/*
+
 # Bind-mounted by run_comfyui.sh from /AI/models/comfyui on the host.
 RUN mkdir -p /models /input /output /user
 
@@ -84,7 +96,11 @@ EXPOSE 8188
 # --force-fp16 is what the 10 GB card was tuned for; modern ComfyUI also
 # dynamic-manages VRAM, but fp16 weights still halve the checkpoint footprint.
 # ComfyUI has NO authentication: only expose this on a trusted LAN.
-CMD ["python", "main.py", \
+#
+# ENTRYPOINT holds the fixed arguments and CMD the tunable ones, so
+# `docker run comfyui:local --some-flag` overrides just the tail without
+# repeating the whole command line.
+ENTRYPOINT ["python", "main.py", \
      "--listen", "0.0.0.0", \
      "--port", "8188", \
      "--enable-manager", \
@@ -93,3 +109,10 @@ CMD ["python", "main.py", \
      "--input-directory", "/input", \
      "--output-directory", "/output", \
      "--user-directory", "/user"]
+
+# --disable-dynamic-vram turns off comfy-aimdo, the DynamicVRAM weight
+# offloader. On this box it aborts the process ("free(): double free detected
+# in tcache 2" in host_buffer.HostBuffer.__del__) whenever a large model is
+# released -- which is every generation that loads a second model. See beads
+# sidescroll_image_tool-isq. Drop this argument once aimdo is fixed upstream.
+CMD ["--disable-dynamic-vram"]

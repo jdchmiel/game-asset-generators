@@ -307,6 +307,9 @@ godot_export.py          - animations.json metadata generator
 scripts/
   setup_comfyui_server.sh   - Automated ComfyUI server installation
   verify_comfyui_server.sh  - Server health check / model verification
+  validate_workflows.py     - Check workflows/ against the live server's node schemas
+run_comfyui.sh           - Start ComfyUI on the server (docker run, no compose)
+docker/comfyui/          - Dockerfile for the ComfyUI image (no official image exists)
 workflows/               - ComfyUI workflow JSON files
   texture_tile.json      - SD1.5 + SeamlessTile workflow
   pixart_character.json  - SDXL + Pixel Art XL LoRA workflow

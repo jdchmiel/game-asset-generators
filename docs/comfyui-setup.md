@@ -71,7 +71,7 @@ runtime auto-download can never silently shadow or duplicate a file in the curat
 If a workflow asks for a model that isn't present, it fails loudly and you add the file
 yourself (see [Downloading without the HuggingFace cache](#downloading-without-the-huggingface-cache)).
 
-The container is persistent (`--restart unless-stopped`, no `--rm`). ComfyUI can segfault
+The container is persistent (`--restart unless-stopped`, no `--rm`). ComfyUI can die
 mid-generation on a 10GB card -- with `--rm` the container vanishes along with the log that
 explains why. A stopped container is reported by `./run_comfyui.sh --status`, and
 `./run_comfyui.sh` removes a stale stopped one before starting a new container.
@@ -441,17 +441,53 @@ The scripts default to `192.168.1.151:8188` if `COMFYUI_ADDRESS` is not set.
 
 ### ComfyUI startup flags
 
+The image's `ENTRYPOINT` holds the fixed arguments and its `CMD` the tunable ones, so you can
+append a flag without repeating the command line:
+
 ```bash
 python main.py \
   --listen 0.0.0.0 \
   --port 8188 \
+  --enable-manager \
   --force-fp16 \
-  --disable-metadata
+  --models-directory /models \
+  --input-directory /input \
+  --output-directory /output \
+  --user-directory /user \
+  --disable-dynamic-vram
 ```
 
-- `--listen 0.0.0.0` -- accept connections from any IP (not just localhost)
+Via the launcher, extra arguments go in `EXTRA_ARGS`:
+
+```bash
+EXTRA_ARGS="--enable-dynamic-vram" ./run_comfyui.sh
+```
+
+- `--listen 0.0.0.0` -- accept connections from any IP (not just localhost). ComfyUI has no
+  authentication; keep this on a trusted LAN only.
 - `--force-fp16` -- halve VRAM usage for model weights
-- `--disable-metadata` -- slightly faster model loading
+- `--models-directory` / `--input-directory` / `--output-directory` / `--user-directory` --
+  keep every writable and model-bearing path under the host bind mounts, so nothing (including
+  the Hugging Face cache) is written inside the image
+- `--disable-dynamic-vram` -- **required on this box.** Disables `comfy-aimdo`, the DynamicVRAM
+  weight offloader. Its `HostBuffer.__del__` hits `free(): double free detected in tcache 2`
+  and aborts the whole process whenever a large model is released, which happens on any
+  generation that loads a second model. ComfyUI logs a warning about the flag; that is
+  expected. Remove it once `comfy-aimdo` is fixed upstream (beads
+  `sidescroll_image_tool-isq`).
+
+### Triton needs a C compiler
+
+`nvidia/cuda:*-runtime-*` ships no compiler, but torch 2.14 routes some ordinary ops through
+Triton, which JIT-compiles a small C extension the first time a kernel is used. Without it,
+HunyuanVideo text encoding dies with:
+
+```
+RuntimeError: Failed to find C compiler. Please specify via CC environment variable ...
+```
+
+The image installs `gcc`, `libc6-dev` and `python3-dev` for this. All three are needed --
+`gcc` alone fails one step later on a missing `Python.h`.
 
 ---
 
@@ -517,10 +553,32 @@ python generate_asset.py "medieval knight warrior" -w pixart_character
 python generate_animation.py "medieval knight" --generate-base --actions idle --output-dir ./test-output
 
 # Test video generation (HunyuanVideo 1.5) -- requires the models from section 3f
-python generate_video.py "character walking forward" --base-image outputs/test_character.png
+# --frames 17 keeps a smoke test to about a minute; the default 49 is a real clip
+python generate_video.py "character walking forward" --base-image outputs/test_character.png --frames 17 --steps 6
 ```
 
 Each command should complete without errors and produce PNG files in the output directory.
+Run all four, not one: they exercise different node packs and different completion paths, and
+each has historically been broken on its own.
+
+### 6e. Validate the workflow graphs against the live server
+
+`/object_info` knows every node class the server exposes and every input each one accepts,
+which is enough to check the graphs in `workflows/` without generating anything:
+
+```bash
+./scripts/validate_workflows.py                       # uses $COMFYUI_ADDRESS
+./scripts/validate_workflows.py --address host:port
+./scripts/validate_workflows.py --object-info dump.json   # offline
+```
+
+It reports unknown `class_type`s, inputs a node does not accept, values outside an enum,
+out-of-range or wrongly-typed numbers, and required inputs that are missing. This catches the
+class of bug that a rebuild cannot: a node renamed upstream, a workflow whose node inputs were
+shifted when a pack changed its signature, a stale enum value.
+
+It cannot catch runtime contracts -- whether an image must be uploaded rather than inlined, or
+whether a native build dependency is missing -- so it complements 6d rather than replacing it.
 
 ---
 
@@ -574,3 +632,7 @@ Replace `user` with the actual username on the remote server.
 | SDXL generation extremely slow | Use `--force-fp16`, consider reducing resolution to 768x768 in the workflow |
 | HunyuanVideo model not found | The GGUF must be in `models/diffusion_models/` (the `unet` alias also works) and `ComfyUI-GGUF` must be installed and ComfyUI restarted. `HunyuanVideo15ImageToVideo` missing at all means the ComfyUI checkout is older than the `COMFYUI_REF` pin -- see [6c. Check custom nodes loaded](#6c-check-custom-nodes-loaded) |
 | HunyuanVideo OOM | Use the Q4_K_M quantization of the 480p distilled model. Reduce `length` on the `HunyuanVideo15ImageToVideo` node (49 -> 25 -> 13). Generate at 848x480, not 720p/1080p. Never queue with SD workflows |
+| ComfyUI aborts mid-generation with `free(): double free detected in tcache 2` or `Fatal Python error: Segmentation fault`, stack in `comfy_aimdo/host_buffer.py` | The DynamicVRAM offloader is enabled. Start with `--disable-dynamic-vram` (the image's default `CMD` already sets it) |
+| `RuntimeError: Failed to find C compiler` during HunyuanVideo text encoding | Triton is JIT-compiling a kernel and the image has no compiler. Rebuild with the `gcc` / `libc6-dev` / `python3-dev` layer, or install them in a running container |
+| Client logs `No frames found in ComfyUI output` seconds after queueing, while the server finishes fine | The client trusted the `status` message sent at connect time (`queue_remaining: 0`) as completion. `generate_video.py` now polls history until output actually appears |
+| `Invalid image file: UklGRlRhAABXRUJQ...` from `LoadImage` | Something put base64 in `LoadImage.image`. It wants a *filename* in `/input`; upload with `POST /upload/image` first |
