@@ -452,6 +452,33 @@ export COMFYUI_ADDRESS="192.168.1.151:8188"
 
 The scripts default to `192.168.1.151:8188` if `COMFYUI_ADDRESS` is not set.
 
+### Off the home network (SSH tunnel)
+
+`192.168.1.151` is a LAN address, so from anywhere else the server is unreachable and
+`curl` just times out. The firewall rule above is deliberately LAN-only -- ComfyUI has no
+authentication, so the port should never be exposed publicly. Tunnel over SSH instead.
+
+The 7700x box has two entries in `~/.ssh/config`: `7700x` (LAN) and `7700x-remote`
+(public address, same machine, same port and key). Tunnel through the public one:
+
+```bash
+./scripts/comfyui_tunnel.sh start     # localhost:8188 -> 7700x-remote:8188
+export COMFYUI_ADDRESS="localhost:8188"
+./scripts/wait_comfyui.sh --quick     # confirm the API answers through the tunnel
+```
+
+`comfyui_tunnel.sh` keeps a backgrounded `ssh -N -f` alive and records its pid under
+`$XDG_RUNTIME_DIR`, so `status` and `stop` are idempotent. The forward binds `127.0.0.1`,
+never `0.0.0.0`, so it cannot be used as a proxy by other machines. To scope the tunnel to
+one command (useful in CI, where you do not want a lingering ssh):
+
+```bash
+./scripts/comfyui_tunnel.sh run -- python scripts/validate_workflows.py
+```
+
+WebSocket clients are unaffected: the scripts open the WebSocket on the same
+`COMFYUI_ADDRESS`, and a loopforward carries it like any other traffic.
+
 ### ComfyUI startup flags
 
 The image's `ENTRYPOINT` holds the fixed arguments and its `CMD` the tunable ones, so you can

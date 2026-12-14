@@ -45,6 +45,7 @@ bd close <id>         # Complete work
 - Use `bd` for ALL task tracking — do NOT use TodoWrite, TaskCreate, or markdown TODO lists
 - Run `bd prime` for detailed command reference and session close protocol
 - Use `bd remember` for persistent knowledge — do NOT use MEMORY.md files
+- `.beads/issues.jsonl` is the source of truth and is committed with git. Do NOT run `bd dolt push` or configure a Dolt remote — this project never uses Dolt remotes
 
 ## Session Completion
 
@@ -58,7 +59,6 @@ bd close <id>         # Complete work
 4. **PUSH TO REMOTE** - This is MANDATORY:
    ```bash
    git pull --rebase
-   bd dolt push
    git push
    git status  # MUST show "up to date with origin"
    ```

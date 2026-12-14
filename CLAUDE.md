@@ -21,6 +21,7 @@ bd close <id>         # Complete work
 - Use `bd` for ALL task tracking — do NOT use TodoWrite, TaskCreate, or markdown TODO lists
 - Run `bd prime` for detailed command reference and session close protocol
 - Use `bd remember` for persistent knowledge — do NOT use MEMORY.md files
+- `.beads/issues.jsonl` is the source of truth and is committed with git. Do NOT run `bd dolt push` or configure a Dolt remote — this project never uses Dolt remotes
 
 ## Session Completion
 
@@ -34,7 +35,6 @@ bd close <id>         # Complete work
 4. **PUSH TO REMOTE** - This is MANDATORY:
    ```bash
    git pull --rebase
-   bd dolt push
    git push
    git status  # MUST show "up to date with origin"
    ```
@@ -79,6 +79,9 @@ the 16-128px NEAREST presets and `previews/*_4x4.png` cannot wrap by constructio
 **Client-server model:** Python CLI scripts on the dev machine send ComfyUI workflows to a remote GPU server and download the results.
 
 - **`COMFYUI_ADDRESS`** env var (default `192.168.1.151:8188`) controls the server target
+- **Off the home LAN** the LAN address is unroutable; run `./scripts/comfyui_tunnel.sh start`
+  (ssh tunnel via the `7700x-remote` host) and use `COMFYUI_ADDRESS=localhost:8188`.
+  `./scripts/comfyui_tunnel.sh run -- <cmd>` scopes the tunnel to one command
 - Workflows are JSON files in `workflows/` with a `_meta` block describing injectable nodes (prompt, seed, latent size)
 - See [workflows/README.md](workflows/README.md) for workflow file format and `_meta` schema
 
@@ -101,7 +104,10 @@ the 16-128px NEAREST presets and `previews/*_4x4.png` cannot wrap by constructio
 
 ### ComfyUI server
 
-- **Address:** `192.168.1.151:8188` (10GB VRAM, 16GB RAM)
+- **Address:** `192.168.1.151:8188` on the LAN (10GB VRAM, 16GB RAM); `localhost:8188`
+  through `scripts/comfyui_tunnel.sh` when off the LAN
+- **Runs as Docker** (`comfyui:local`, container `comfyui`); models bind-mounted read-only
+  from `/AI/models/comfyui/models` on the host, so replacing the container never touches the weights
 - **Flag:** `--force-fp16` (halves VRAM usage)
 - **Models:** DreamShaper 8 (SD1.5), SDXL Base + Pixel Art XL LoRA, ControlNet OpenPose fp16
 - **VRAM constraint:** Never load SD1.5 and SDXL simultaneously (~5-6GB each, OOM risk)
@@ -117,6 +123,7 @@ the 16-128px NEAREST presets and `previews/*_4x4.png` cannot wrap by constructio
 | `godot_export.py` | `animations.json` metadata generator |
 | `workflows/*.json` | ComfyUI workflow definitions |
 | `scripts/validate_workflows.py` | Check workflow node names/inputs against the live server |
+| `scripts/comfyui_tunnel.sh` | SSH tunnel to the server when off the home LAN |
 | `scripts/check_tiling.py` | Measure per-axis seam quality of generated textures |
 | `scripts/check_alpha.py` | Key a synthetic sprite and measure the halo a game engine would draw |
 | `scripts/check_pbr.py` | Gate the derived PBR maps: normal sign convention, wrapping, determinism |

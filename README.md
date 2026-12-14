@@ -34,7 +34,30 @@ python generate_video.py "character walking forward" --base-image outputs/knight
 
 ## ComfyUI Server Setup
 
-This tool connects to a ComfyUI server over HTTP/WebSocket. The default address is `192.168.1.151:8188`. Override with `COMFYUI_ADDRESS`.
+This tool connects to a ComfyUI server over HTTP/WebSocket. The default address is
+`192.168.1.151:8188` (the `7700x` machine on the home LAN). Override with `COMFYUI_ADDRESS`.
+
+### Reaching the server from outside the home network
+
+ComfyUI listens on the server only, and `192.168.1.151` is not routable from elsewhere, so
+off the LAN you need an SSH tunnel. The same box has two ssh hosts in `~/.ssh/config`:
+`7700x` (LAN address) and `7700x-remote` (public address). Tunnel through the latter:
+
+```bash
+./scripts/comfyui_tunnel.sh start          # forwards localhost:8188 -> 7700x-remote:8188
+export COMFYUI_ADDRESS=localhost:8188      # the tools need no other change
+python generate_asset.py "mossy rock" -w texture_tile
+
+./scripts/comfyui_tunnel.sh status         # is it up, and does ComfyUI answer?
+./scripts/comfyui_tunnel.sh stop
+
+# or let the script own the tunnel's lifetime for a single command:
+./scripts/comfyui_tunnel.sh run -- python scripts/validate_workflows.py
+```
+
+The forward binds `127.0.0.1` only, so nothing else on the local network can use it as a
+proxy. Override the host or port with `COMFYUI_SSH_HOST`, `COMFYUI_TUNNEL_PORT`, and
+`COMFYUI_REMOTE_PORT`.
 
 ### Setting up a new ComfyUI server
 
@@ -122,6 +145,9 @@ sudo ufw allow from 192.168.1.0/24 to any port 8188 proto tcp
 
 # From your dev machine:
 curl http://192.168.1.151:8188
+
+# Off the home LAN, tunnel instead (see "Reaching the server from outside"):
+./scripts/comfyui_tunnel.sh start && curl http://localhost:8188
 ```
 
 **6. Verify from this project**
@@ -695,4 +721,5 @@ Install with `uv sync` or `pip install -r requirements.txt`.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `COMFYUI_ADDRESS` | `192.168.1.151:8188` | ComfyUI server host:port |
+| `COMFYUI_ADDRESS` | `192.168.1.151:8188` | ComfyUI server host:port (`localhost:8188` when tunnelling) |
+| `COMFYUI_SSH_HOST` | `7700x-remote` | ssh host used by `scripts/comfyui_tunnel.sh` |
