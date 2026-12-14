@@ -113,23 +113,25 @@ def seam_ratio(blob):
     return worst, note
 
 
-def cosine_to_height(normal_blob, height_blob, strength):
+def cosine_to_height(normal_blob, height_blob, slope):
     """Mean cosine between the normal's *in-plane* tilt and the height gradient.
 
     Only the (x, y) pair is compared. The full 3-D cosine would be dominated by
     the z terms -- a normal map is mostly +Z, so it stays above 0.999 even when
     the green channel is upside down, which would make this check decorative.
     Measuring the tilt direction alone is what catches a sign or axis swap.
-    Pixels where the height is locally flat carry no direction worth comparing,
-    so they are skipped rather than averaged in as noise.
+    `slope` is the derivation's bump slope; it cancels in the cosine, so this
+    measures direction only -- check_pbr_materials.py is what pins the
+    magnitude. Pixels where the height is locally flat carry no direction worth
+    comparing, so they are skipped rather than averaged in as noise.
     """
     n = decode(normal_blob) * 2.0 - 1.0
     nx, ny = n[..., 0], n[..., 1]
     height = decode(height_blob)
     g = (np.roll(height, -1, axis=1) - np.roll(height, 1, axis=1)) / 2.0
     r = (np.roll(height, -1, axis=0) - np.roll(height, 1, axis=0)) / 2.0
-    # derive_pbr_maps documents N = (-dh/dx, +dh/drow, 1) scaled by strength.
-    tx, ty = -g * strength, r * strength
+    # derive_pbr_maps documents N = (-dh/dx, +dh/drow, 1) scaled by the slope.
+    tx, ty = -g * slope, r * slope
     tmag = np.hypot(tx, ty)
     nmag = np.hypot(nx, ny)
     # Keep the well-sloped pixels: above 40% of the strongest slope in the map.
@@ -145,8 +147,13 @@ def cosine_to_height(normal_blob, height_blob, strength):
                           + ny[ok][good] * ty[ok][good]) / denom[good]))
 
 
-def run_checks(strength=1.0):
+def run_checks(strength=1.0, material="generic"):
     fails = []
+    # Mirror derive_pbr_maps(): the bump slope is the preset's relief times the
+    # image size, so a check that compares against it must compute it the same
+    # way rather than passing the raw knob.
+    relief = ga.PBR_MATERIAL_PRESETS[material]["relief"] * strength
+    slope = relief * SIZE
 
     def check(name, ok, detail):
         print(f"  {'PASS' if ok else 'FAIL'}  {name}: {detail}")
@@ -161,7 +168,8 @@ def run_checks(strength=1.0):
     # flipped to the DirectX convention passes every other check and fails here.
     print("[1] sign convention (a bright bump tilts the normal outward)")
     src = gray_png(bump_field())
-    maps = ga.derive_pbr_maps(src, strength=strength, tiling=False)
+    maps = ga.derive_pbr_maps(src, strength=strength, tiling=False,
+                              material=material)
     n = decode(maps["normal"]) * 2.0 - 1.0
     nx, ny = n[..., 0], n[..., 1]
     c = SIZE // 2
@@ -201,16 +209,17 @@ def run_checks(strength=1.0):
     # --- 2..7 on a tileable field -----------------------------------------
     field = sine_field()
     src = gray_png(field)
-    maps = ga.derive_pbr_maps(src, strength=strength, tiling=True)
+    maps = ga.derive_pbr_maps(src, strength=strength, tiling=True,
+                              material=material)
 
     print("[2] normal is the gradient of the shipped height map")
-    cos = cosine_to_height(maps["normal"], maps["height"], strength)
+    cos = cosine_to_height(maps["normal"], maps["height"], slope)
     check("normal vs height gradient", cos >= MIN_COSINE,
           f"mean cosine {cos:.4f} (need >= {MIN_COSINE})")
 
     print("[3] flat albedo -> neutral normal")
     flat = ga.derive_pbr_maps(gray_png(np.full((SIZE, SIZE), 0.5)),
-                              strength=strength, tiling=True)
+                              strength=strength, tiling=True, material=material)
     nf = decode(flat["normal"]) * 255.0
     dev = float(np.abs(nf - np.array([128.0, 128.0, 255.0])).max())
     check("neutral within tolerance", dev <= NEUTRAL_TOLERANCE,
@@ -239,7 +248,8 @@ def run_checks(strength=1.0):
           f"corr(ao, height) = {corr:+.3f} (need >= {MIN_AO_HEIGHT_CORR})")
 
     print("[7] determinism")
-    again = ga.derive_pbr_maps(src, strength=strength, tiling=True)
+    again = ga.derive_pbr_maps(src, strength=strength, tiling=True,
+                               material=material)
     same = all(again[k] == maps[k] for k in ga.PBR_MAP_SUFFIXES)
     check("re-deriving gives identical bytes", same,
           "all maps byte-identical" if same else "maps differ between runs")
@@ -250,7 +260,8 @@ def run_checks(strength=1.0):
 
     # --- 9. non-tiling sprite path ----------------------------------------
     print("[9] sprite (non-tiling) maps stay valid")
-    sprite = ga.derive_pbr_maps(src, strength=strength, tiling=False)
+    sprite = ga.derive_pbr_maps(src, strength=strength, tiling=False,
+                                material=material)
     ns = decode(sprite["normal"]) * 2.0 - 1.0
     err = float(np.abs(np.linalg.norm(ns, axis=-1) - 1.0).max())
     check("normals are unit length", err < 0.02, f"max |‖N‖-1| = {err:.4f}")
@@ -269,11 +280,12 @@ def run_observations():
     if not paths:
         print("  (no outputs/**/*_original.png found)")
         return
+    mat = "generic"
     for path in paths[:8]:
         blob = Path(path).read_bytes()
         size = Image.open(io.BytesIO(blob)).size
         for tiling in (True, False):
-            maps = ga.derive_pbr_maps(blob, tiling=tiling)
+            maps = ga.derive_pbr_maps(blob, tiling=tiling, material=mat)
             ratio, _ = seam_ratio(maps["normal"])
             rough = decode(maps["rough"])
             print(f"  {'wrap' if tiling else 'refl'}  normal seam {ratio:5.2f}x  "

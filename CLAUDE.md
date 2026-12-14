@@ -63,12 +63,13 @@ python generate_animation.py "test" --generate-base --actions idle  # Animation 
 uv run scripts/check_alpha.py outputs/   # Key a known sprite and measure the residual halo
 python generate_asset.py "test" --surface --pbr   # PBR map set smoke test
 uv run scripts/check_pbr.py          # Gate the derived PBR maps (needs the project env)
+uv run scripts/check_pbr_materials.py  # Score the --pbr-material presets against known geometry
 python generate_asset.py "test" --size 256x256 --count 2   # size/batch smoke test
 uv run scripts/check_size.py         # Gate --size/--count against every workflow graph
 ```
 
 No test suite yet. Manual smoke tests against the ComfyUI server are the quality gate.
-`check_alpha.py`, `check_pbr.py` and `check_size.py` import `generate_asset`, so they need
+`check_alpha.py`, `check_pbr.py`, `check_pbr_materials.py` and `check_size.py` import `generate_asset`, so they need
 the project env (`uv run` or `.venv/bin/python`); the other scripts only need numpy/PIL.
 `check_tiling.py` exits non-zero if any image fails, so point it at `_original` outputs --
 the 16-128px NEAREST presets and `previews/*_4x4.png` cannot wrap by construction.
@@ -119,6 +120,7 @@ the 16-128px NEAREST presets and `previews/*_4x4.png` cannot wrap by constructio
 | `scripts/check_tiling.py` | Measure per-axis seam quality of generated textures |
 | `scripts/check_alpha.py` | Key a synthetic sprite and measure the halo a game engine would draw |
 | `scripts/check_pbr.py` | Gate the derived PBR maps: normal sign convention, wrapping, determinism |
+| `scripts/check_pbr_materials.py` | Score the `--pbr-material` presets against procedural reference materials with known height/roughness |
 | `scripts/check_size.py` | Assert `--size` reaches every size-bearing node in each workflow |
 | `docs/comfyui-setup.md` | Server installation guide |
 | `docs/godot-integration.md` | Godot 4.x import guide |
@@ -133,7 +135,7 @@ the 16-128px NEAREST presets and `previews/*_4x4.png` cannot wrap by constructio
 - **Tiling is per-axis** -- `SeamlessTile`/`MakeCircularVAE` take `enable` (both axes), `x_only`, `y_only`, `disable`. `--tiling` rewrites every tiling node so the pair agrees. Tiled output skips `crop_to_subject()`, which would shift the wrapped edge off the border
 - **Alpha is derived, never blurred** -- `--alpha` grades edge pixels by colour distance from the background and then unpremultiplies against it. Blurring a binary mask invents a coverage value, which leaves the old background as a halo. The background threshold is capped at half the subject's own measured contrast, so a low-contrast sprite is refused rather than eaten. `crop_to_subject()`/`resize_image()` preserve an existing alpha instead of flattening it
 - **The graded alpha band stops at the preset** -- `ALPHA_EDGE_BAND` (default 3, `--alpha-band`) is what removes the halo at full resolution, so it must stay the default for model-painted art. But `resize_image()` resamples alpha by *majority vote* (`ALPHA_COVERAGE_THRESHOLD`) on a downscale and NEAREST at 1:1 or up: NEAREST on a downscale samples one arbitrary value out of the band, and since median-cut quantises colour only, those pairs survive as extra distinct colour/alpha combinations (measured 45-61 against a budget of 32). `check_alpha.py` gates both halves -- band must beat a hard cut on soft edges, preset must be binary and inside budget at either band
-- **PBR maps are derived locally, never by a depth node** -- `--pbr` builds normal/height/roughness/AO from the albedo in `derive_pbr_maps()`. ComfyUI's depth estimators (MiDaS, DepthAnything, DSINE) fetch ONNX models into the Hugging Face cache on first use, which this deployment keeps empty, and estimated depth cannot repeat on a tile border. Normals are tangent-space with **+Y up** (OpenGL/Godot green-up): `N = (-dh/dx, +dh/drow, 1)`, encoded `N*0.5+0.5`. Maps are derived from the **opaque** albedo even when `--alpha` is on, or the key edge becomes a hard ring in the normal map. `--surface` implies `--pbr` unless `--no-pbr` is passed
+- **PBR maps are derived locally, never by a depth node** -- `--pbr` builds normal/height/roughness/AO from the albedo in `derive_pbr_maps()`. ComfyUI's depth estimators (MiDaS, DepthAnything, DSINE) fetch ONNX models into the Hugging Face cache on first use, which this deployment keeps empty, and estimated depth cannot repeat on a tile border. Normals are tangent-space with **+Y up** (OpenGL/Godot green-up): `N = (-dh/dx, +dh/drow, 1)` scaled by `relief * min(h, w)`, encoded `N*0.5+0.5`. The size factor is load-bearing: `dh/dx` is a per-*pixel* difference, so without it the apparent relief doubles whenever the render size doubles and no constant works at two resolutions. `--pbr-material` picks the relief and the roughness weights (`generic`/`stone`/`wood`/`metal`); cavity-driven roughness is right for porous materials and anti-correlated on metal, which is why it is presets and not one number. Maps are derived from the **opaque** albedo even when `--alpha` is on, or the key edge becomes a hard ring in the normal map. `--surface` implies `--pbr` unless `--no-pbr` is passed
 - **Size lives in two places** -- `--size` must patch the latent node *and* every `RESIZE_NODES` class (`ImageScale`, `PixelArtDetectorSave`), because a workflow's own resize nodes sit between the sampler and `SaveImage` and decide what lands on disk. Sizes round up to `SIZE_STEP` (64) and cap at `MAX_GEN_DIM` (2048). `controlnet_animation`/`hunyuanvideo_i2v` have no `latent_node` -- their resolution follows the input image
 - **`--count` is a seed loop, not `batch_size`** -- `extract_image_from_history()` returns only `images[0]`, so a real batch would download just the first image. Each variant instead re-queues with its own seed and writes a `_{variant:02d}` filename suffix (`output_stem()`), so a batch cannot overwrite itself. Single runs keep the historical unsuffixed name
 - **All tracking via beads** -- `bd ready`, `bd create`, `bd close`
