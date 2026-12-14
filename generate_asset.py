@@ -141,6 +141,19 @@ ALPHA_NEGATIVE_SUFFIX = (
     "shadow under subject, gradient background, textured background, vignette"
 )
 
+# Default width (in pixels) of the edge band --alpha grades to intermediate
+# values. The band is what makes a clean matte on a soft diffusion edge: on
+# synthetic soft-edged sprites it cuts the leftover-background halo from
+# +0.50 (band 0, a hard cut) to -0.03. A hard cut is only better for art with
+# genuinely hard edges, which is what --alpha-band 0 is for. See
+# scripts/check_alpha.py, which gates both halves of that tradeoff.
+ALPHA_EDGE_BAND = 3
+
+# Downscaling alpha by area-average counts how much of each output pixel the
+# matte covers; a pixel is opaque when at least this much of it is covered.
+# 128 is a straight majority vote.
+ALPHA_COVERAGE_THRESHOLD = 128
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(message)s",
@@ -599,7 +612,7 @@ def crop_to_subject(image_bytes, padding_pct=0.05):
     return buf.getvalue()
 
 
-def extract_alpha(image_bytes, tolerance=30, band=3):
+def extract_alpha(image_bytes, tolerance=30, band=ALPHA_EDGE_BAND):
     """Key out the flat background a diffusion model rendered a sprite on.
 
     Returns RGBA PNG bytes. The background is whatever the four corners agree
@@ -897,12 +910,23 @@ def resize_image(image_bytes, target_width, target_height, palette_colors=256):
     2. Color quantization with median-cut to reduce the palette, which forces
        muddy gradients from SD into discrete pixel-art colors.
 
-    An alpha channel survives both steps: it is resized with NEAREST alongside
-    the colour and reattached after quantization, so --alpha presets are real
-    RGBA rather than being flattened onto black. Fully transparent pixels are
-    zeroed before quantization because their colour is undefined after
-    unpremultiplying, and leaving it in would steal palette entries from the
-    sprite itself.
+    An alpha channel survives both steps and is reattached after quantization,
+    so --alpha presets are real RGBA rather than being flattened onto black.
+    Fully transparent pixels are zeroed before quantization because their
+    colour is undefined after unpremultiplying, and leaving it in would steal
+    palette entries from the sprite itself.
+
+    Alpha is resampled differently from colour. --alpha grades a band of
+    pixels around the edge to intermediate values, and that gradient is a
+    matte: at full resolution it is what removes the background halo. But
+    NEAREST on a downscale samples one arbitrary value out of the band, so a
+    512px matte collapses into a ring of semi-transparent pixels at 32px.
+    Median-cut only quantises colour, so those pairs survive into the shipped
+    preset -- measured 45-61 distinct colour/alpha combinations where the
+    budget is 32 -- and pixel art wants a hard silhouette anyway. So a
+    downscale decides each output pixel's coverage by majority vote (area
+    average, then threshold) and stays binary; a 1:1 or upscale keeps NEAREST
+    and with it the graded matte.
 
     Returns the processed image as PNG bytes.
     """
@@ -919,7 +943,11 @@ def resize_image(image_bytes, target_width, target_height, palette_colors=256):
     # Step 1: Nearest-neighbor resize
     resized = img.resize((target_width, target_height), Image.NEAREST)
     if alpha is not None:
-        alpha = alpha.resize((target_width, target_height), Image.NEAREST)
+        if target_width < original_size[0] or target_height < original_size[1]:
+            alpha = alpha.resize((target_width, target_height), Image.BOX)
+            alpha = alpha.point(lambda v: 255 if v >= ALPHA_COVERAGE_THRESHOLD else 0)
+        else:
+            alpha = alpha.resize((target_width, target_height), Image.NEAREST)
     log.info("Resized %s → %dx%d", original_size, target_width, target_height)
 
     # Step 2: Quantize to limited palette (median-cut preserves pixel-art edges)
@@ -950,7 +978,8 @@ def resize_image(image_bytes, target_width, target_height, palette_colors=256):
 def generate_asset(prompt, output_dir=None, seed=None,
                      palette_colors=32, workflow_name=DEFAULT_WORKFLOW,
                      tiling=None, template_name=None, alpha=False,
-                     alpha_tolerance=30, pbr=False, pbr_strength=1.0,
+                     alpha_tolerance=30, alpha_band=ALPHA_EDGE_BAND,
+                     pbr=False, pbr_strength=1.0,
                      size=None, count=1):
     """Generate one or more sprites via ComfyUI, saving the requested variants.
 
@@ -971,6 +1000,8 @@ def generate_asset(prompt, output_dir=None, seed=None,
             cannot separate a shadow that is painted onto the silhouette.
         alpha_tolerance: Per-channel distance from the corner colour still
             treated as background when alpha is set.
+        alpha_band: Width of the edge band graded to intermediate alpha when
+            alpha is set. 0 is a hard cut. Defaults to ALPHA_EDGE_BAND.
         pbr: Also derive a 3D material map set (albedo, normal, roughness,
             height, ao) from the albedo and write it at the generation size.
         pbr_strength: Bump amplitude multiplier for the derived normal map.
@@ -999,15 +1030,16 @@ def generate_asset(prompt, output_dir=None, seed=None,
             prompt, output_dir, variant_seed,
             palette_colors=palette_colors, workflow_name=workflow_name,
             tiling=tiling, template_name=template_name, alpha=alpha,
-            alpha_tolerance=alpha_tolerance, pbr=pbr, pbr_strength=pbr_strength,
+            alpha_tolerance=alpha_tolerance, alpha_band=alpha_band,
+            pbr=pbr, pbr_strength=pbr_strength,
             gen_size=gen_size, variant=(i + 1 if count > 1 else 0),
         ))
     return paths
 
 
 def _generate_one(prompt, output_dir, seed, *, palette_colors, workflow_name,
-                  tiling, template_name, alpha, alpha_tolerance, pbr,
-                  pbr_strength, gen_size=None, variant=0):
+                  tiling, template_name, alpha, alpha_tolerance, alpha_band,
+                  pbr, pbr_strength, gen_size=None, variant=0):
     """Run one generation and write its outputs. See generate_asset()."""
     # Load workflow with metadata
     workflow, meta = load_workflow(workflow_name)
@@ -1100,7 +1132,8 @@ def _generate_one(prompt, output_dir, seed, *, palette_colors, workflow_name,
         # Key out the background the model painted the sprite on.
         work_bytes = image_bytes
         if alpha:
-            keyed = extract_alpha(image_bytes, tolerance=alpha_tolerance)
+            keyed = extract_alpha(image_bytes, tolerance=alpha_tolerance,
+                                  band=alpha_band)
             if keyed is None:
                 log.warning("Alpha: falling back to opaque output")
             else:
@@ -1225,6 +1258,14 @@ def main():
                         help="How close to the corner colour counts as background "
                              "for --alpha (default: %(default)d/255). Raise it if "
                              "a fringe survives, lower it if the subject is eaten.")
+    parser.add_argument("--alpha-band", type=int, default=ALPHA_EDGE_BAND, metavar="N",
+                        help="Width in pixels of the edge band --alpha grades to "
+                             "semi-transparent values (default: %(default)d). "
+                             "Keep the default for model-painted art: a soft edge "
+                             "needs the gradient to shed the background. Use 0 for "
+                             "a hard cut when the source already has hard edges, "
+                             "which keeps the palette pure. Downscaled presets are "
+                             "binary either way.")
     parser.add_argument("--pbr", action=argparse.BooleanOptionalAction, default=None,
                         help="Derive a 3D material map set from the albedo and "
                              "write *_albedo/_normal/_rough/_height/_ao.png at "
@@ -1261,6 +1302,10 @@ def main():
         log.error("--count must be at least 1")
         sys.exit(1)
 
+    if args.alpha_band < 0:
+        log.error("--alpha-band must be 0 or more (0 is a hard cut)")
+        sys.exit(1)
+
     template = args.template
     tiling = args.tiling
     pbr = args.pbr
@@ -1280,6 +1325,7 @@ def main():
                                palette_colors=args.palette, workflow_name=workflow_name,
                                tiling=tiling, template_name=template,
                                alpha=args.alpha, alpha_tolerance=args.alpha_tolerance,
+                               alpha_band=args.alpha_band,
                                pbr=pbr, pbr_strength=args.pbr_strength,
                                size=args.size, count=args.count)
         print(f"\nOK: Generated {len(paths)} files:")

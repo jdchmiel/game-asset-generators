@@ -14,6 +14,10 @@ Synthetic cases are the real gate: they are the only ones where the correct
 answer is known. A real generation has no ground truth, so those are reported
 as observations (corner alpha, transparent/solid coverage) and never fail.
 
+The second block gates the `--alpha-band` tradeoff -- the graded edge band
+against the hard silhouette the shipped presets need. See the comment above
+`run_band()`.
+
 Exit status is 0 only if every synthetic case passes.
 """
 
@@ -149,6 +153,98 @@ def run_synthetic(quiet=False):
     return failures
 
 
+# ---------------------------------------------------------------------------
+# Band tradeoff and the shipped preset
+# ---------------------------------------------------------------------------
+#
+# `band` trades two things against each other, and the two halves are measured
+# separately so a future change to the default cannot quietly break one of
+# them:
+#
+#   * At full resolution a graded band is what sheds the background from a
+#     soft, model-painted edge. Cutting hard (band 0) leaves the old
+#     background painted on, which is the halo this whole gate exists for.
+#   * In the shipped preset the band is pure cost. A downscale has no use for
+#     a matte -- pixel art wants a hard silhouette -- and if the graded values
+#     survive the resize they multiply the distinct colour/alpha pairs the
+#     sprite ships with (measured 45-61 where the budget is 32).
+#
+# So the default band must beat band 0 on halo, and the preset must come out
+# binary and inside the palette budget at *either* band.
+
+PRESET_W, PRESET_H, PRESET_COLORS = 32, 32, 32
+
+
+def preset_stats(png_bytes):
+    """Run a keyed image through the shipped preset path and measure it."""
+    out = Image.open(io.BytesIO(g.resize_image(png_bytes, PRESET_W, PRESET_H,
+                                               palette_colors=PRESET_COLORS)))
+    a = np.asarray(out)
+    alpha = a[..., 3]
+    # median-cut quantises RGB only, so a graded edge does not add palette
+    # entries -- it multiplies the distinct (colour, alpha) pairs the sprite
+    # actually ships with, which is what a pixel artist sees and what a
+    # sprite sheet has to stay inside. The +1 budget is the one transparent
+    # slot, whose colour is shared with a solid pixel.
+    rgb = {tuple(c) for c in np.unique(a[..., :3].reshape(-1, 3), axis=0)}
+    combos = {tuple(c) for c in a.reshape(-1, 4)}
+    return {
+        "soft_pct": 100.0 * float(((alpha > 0) & (alpha < 255)).mean()),
+        "colors": len(rgb),
+        "combos": len(combos),
+    }
+
+
+def run_band(quiet=False):
+    """Gate the band default and the preset's alpha/palette behaviour."""
+    failures = 0
+    rows = []
+    for label, bg, colors, sigma in CASES:
+        png, subj, true_a, bgf = make_case(bg, colors, sigma)
+        graded = g.extract_alpha(png)
+        hard = g.extract_alpha(png, band=0)
+        if graded is None or hard is None:
+            print(f"  {label:16s} FAIL (refused to key)")
+            failures += 1
+            continue
+        rows.append((label, sigma,
+                     score(graded, subj, true_a, bgf), score(hard, subj, true_a, bgf),
+                     preset_stats(graded), preset_stats(hard)))
+
+    if not quiet:
+        print("Band tradeoff (default band vs a hard cut) and the shipped 32x32 preset:")
+        print(f"  {'case':16s} {'halo@def':>9s} {'halo@0':>8s} "
+              f"{'p.soft%':>8s} {'p.pairs':>8s} {'p.pairs@0':>10s}  verdict")
+    for label, sigma, graded, hard, p_def, p_hard in rows:
+        problems = []
+        # 1. The preset must be a hard silhouette whatever the band.
+        if p_def["soft_pct"] > 0 or p_hard["soft_pct"] > 0:
+            problems.append("preset has semi-transparent pixels")
+        # 2. The preset must fit the palette budget it was asked for.
+        if p_def["combos"] > PRESET_COLORS + 1 or p_hard["combos"] > PRESET_COLORS + 1:
+            problems.append(f"preset exceeds {PRESET_COLORS}+1 colour/alpha pairs")
+        # 3. The default band must actually shed the background.
+        if abs(graded["halo"]) > MAX_HALO:
+            problems.append("default band halo out of bounds")
+        # 4. On a genuinely soft edge the band must beat a hard cut, or the
+        #    default is not earning its palette cost.
+        soft = sigma > 0
+        if soft and abs(hard["halo"]) <= abs(graded["halo"]) + 0.02:
+            problems.append("hard cut is as clean as the band")
+        # 5. On a hard edge a cut must not be worse than the band.
+        if not soft and hard["err"] > graded["err"] + 0.05:
+            problems.append("hard cut loses on a hard edge")
+        failures += 0 if not problems else 1
+        if not quiet:
+            print(f"  {label:16s} {graded['halo']:+9.3f} {hard['halo']:+8.3f} "
+                  f"{p_def['soft_pct']:8.2f} {p_def['combos']:8d} {p_hard['combos']:10d}  "
+                  f"{'ok' if not problems else 'FAIL: ' + '; '.join(problems)}")
+    if not quiet:
+        print(f"  limits: preset soft == 0%, preset colour/alpha pairs <= {PRESET_COLORS}+1, "
+              f"|halo@default| <= {MAX_HALO}, band beats a hard cut on soft edges")
+    return failures
+
+
 def run_observations(paths, quiet=False):
     """Report on real generations. Informational: there is no ground truth."""
     if not paths or quiet:
@@ -190,6 +286,7 @@ def main():
             targets.append(p)
 
     failures = run_synthetic(quiet=args.quiet)
+    failures += run_band(quiet=args.quiet)
     failures += run_observations(targets, quiet=args.quiet)
 
     if failures:

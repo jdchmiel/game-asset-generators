@@ -212,6 +212,16 @@ itself sits close to the background colour, so a low-contrast sprite is either
 keyed correctly or left as RGB — it never comes back half-eaten. `--alpha` is
 ignored for tiled textures, which must be opaque.
 
+The `--alpha-band` pixels nearest the silhouette get a graded alpha rather
+than a hard cut, and that gradient is what sheds the background: on soft
+model-painted edges a hard cut (`--alpha-band 0`) leaves the old background
+still painted on, at roughly half its original brightness. Keep the default
+for anything the model painted. Use `--alpha-band 0` when the source already
+has genuinely hard edges, where the band would only invent intermediate
+values. Either way the size presets are a hard silhouette — a downscale has no
+use for a matte, and semi-transparent pixels there multiply the number of
+distinct colour/alpha pairs the sprite ships with.
+
 A halo is invisible until the sprite is drawn over something dark, so there is
 a gate that measures it against a known answer:
 
@@ -220,7 +230,10 @@ uv run scripts/check_alpha.py outputs/   # needs the project env
 ```
 
 It composites a synthetic sprite over a known background, keys it, draws the
-result over a dark level, and compares that against ground truth.
+result over a dark level, and compares that against ground truth. It also
+gates the `--alpha-band` tradeoff: the default band must beat a hard cut on
+soft edges, and the shipped 32x32 preset must come back a hard silhouette
+inside the palette budget at either band.
 
 ### PBR map sets (`--pbr`)
 
@@ -367,7 +380,7 @@ outputs/20260614_120000_knight_warrior/
 ```
 usage: python generate_asset.py [-h] [-w WORKFLOW] [-o OUTPUT_DIR] [-s SEED] [-p N]
                                 [--tiling {none,x,y,xy}] [--template NAME] [--surface]
-                                [--alpha] [--alpha-tolerance N]
+                                [--alpha] [--alpha-tolerance N] [--alpha-band N]
                                 [--pbr | --no-pbr] [--pbr-strength N]
                                 [--size WxH] [--count N] [-v] prompt
 
@@ -388,6 +401,9 @@ options:
                         tiled textures, which must stay opaque.
   --alpha-tolerance N   How close to the corner colour counts as background for
                         --alpha (default: 30/255)
+  --alpha-band N        Width of the edge band --alpha grades to semi-transparent
+                        values (default: 3). Use 0 for a hard cut on art that
+                        already has hard edges.
   --pbr, --no-pbr       Derive albedo/normal/rough/height/ao maps from the
                         output. Implied by --surface; use --no-pbr to opt out.
   --pbr-strength N      Scale the derived normal map's tilt (default: 1.0)
