@@ -56,12 +56,16 @@ bd close <id>         # Complete work
 uv sync                              # Install dependencies
 python generate_asset.py "test" -w texture_tile   # Smoke test (needs ComfyUI server)
 python generate_asset.py "test" --surface         # 3D material (xy tiling) smoke test
+python generate_asset.py "test" -w pixart_character --alpha  # RGBA output smoke test
 python generate_animation.py "test" --generate-base --actions idle  # Animation smoke test
 ./scripts/validate_workflows.py      # Check every workflow against the server's node list
 ./scripts/check_tiling.py outputs/   # Measure whether textures really wrap on both axes
+uv run scripts/check_alpha.py outputs/   # Key a known sprite and measure the residual halo
 ```
 
 No test suite yet. Manual smoke tests against the ComfyUI server are the quality gate.
+`check_alpha.py` imports `generate_asset`, so it needs the project env (`uv run` or
+`.venv/bin/python`); the other two scripts only need numpy/PIL.
 
 ## Architecture Overview
 
@@ -107,6 +111,7 @@ No test suite yet. Manual smoke tests against the ComfyUI server are the quality
 | `workflows/*.json` | ComfyUI workflow definitions |
 | `scripts/validate_workflows.py` | Check workflow node names/inputs against the live server |
 | `scripts/check_tiling.py` | Measure per-axis seam quality of generated textures |
+| `scripts/check_alpha.py` | Key a synthetic sprite and measure the halo a game engine would draw |
 | `docs/comfyui-setup.md` | Server installation guide |
 | `docs/godot-integration.md` | Godot 4.x import guide |
 
@@ -118,4 +123,5 @@ No test suite yet. Manual smoke tests against the ComfyUI server are the quality
 - **Animation output:** `outputs/{timestamp}_{character}/{action}/spritesheet_{w}x{h}.png`
 - **Pose library** defines actions as arrays of skeleton poses with FPS metadata
 - **Tiling is per-axis** -- `SeamlessTile`/`MakeCircularVAE` take `enable` (both axes), `x_only`, `y_only`, `disable`. `--tiling` rewrites every tiling node so the pair agrees. Tiled output skips `crop_to_subject()`, which would shift the wrapped edge off the border
+- **Alpha is derived, never blurred** -- `--alpha` grades edge pixels by colour distance from the background and then unpremultiplies against it. Blurring a binary mask invents a coverage value, which leaves the old background as a halo. The background threshold is capped at half the subject's own measured contrast, so a low-contrast sprite is refused rather than eaten. `crop_to_subject()`/`resize_image()` preserve an existing alpha instead of flattening it
 - **All tracking via beads** -- `bd ready`, `bd create`, `bd close`

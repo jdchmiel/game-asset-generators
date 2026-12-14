@@ -183,6 +183,45 @@ and the measured seam numbers.
 python generate_asset.py "goblin thief with green cloak" -w pixart_character
 ```
 
+### Transparent sprites (`--alpha`)
+
+By default every output is RGB: the model paints the sprite on a flat
+near-white background and usually adds a drop shadow, so the game has to key
+that out itself — which is how you get a pale halo around a sprite standing on
+a dark tile.
+
+```bash
+python generate_asset.py "brave platformer hero" -w pixart_character --alpha
+python generate_asset.py "goblin thief" -w pixart_character --alpha --alpha-tolerance 45
+```
+
+`--alpha` writes `*_alpha.png` (RGBA) plus RGBA size presets, and keeps the
+RGB `_original.png` so you can re-key with a different tolerance without
+paying for another generation. It also reinforces "flat solid background, no
+drop shadow" in the prompt, because a matte cannot separate a shadow that is
+painted into the silhouette.
+
+The keyer removes only near-background regions *connected to the image edge*,
+so a pale patch inside the sprite survives. Alpha is derived from how far each
+edge pixel sits between the background colour and the subject colour, and the
+colour is then unpremultiplied against the background — that is what removes
+the halo, since the model's soft edge is literally a mix of subject and
+background. Raise `--alpha-tolerance` if a fringe survives, lower it if the
+sprite gets eaten. The threshold is automatically pulled back if the sprite
+itself sits close to the background colour, so a low-contrast sprite is either
+keyed correctly or left as RGB — it never comes back half-eaten. `--alpha` is
+ignored for tiled textures, which must be opaque.
+
+A halo is invisible until the sprite is drawn over something dark, so there is
+a gate that measures it against a known answer:
+
+```bash
+uv run scripts/check_alpha.py outputs/   # needs the project env
+```
+
+It composites a synthetic sprite over a known background, keys it, draws the
+result over a dark level, and compares that against ground truth.
+
 ### Animation generation
 
 ```bash
@@ -230,7 +269,8 @@ outputs/20260614_120000_knight_warrior/
 **generate_asset.py**
 ```
 usage: python generate_asset.py [-h] [-w WORKFLOW] [-o OUTPUT_DIR] [-s SEED] [-p N]
-                                [--tiling {none,x,y,xy}] [--template NAME] [--surface] [-v] prompt
+                                [--tiling {none,x,y,xy}] [--template NAME] [--surface]
+                                [--alpha] [--alpha-tolerance N] [-v] prompt
 
 positional arguments:
   prompt                Asset description, e.g. 'pixel art sword'
@@ -245,6 +285,10 @@ options:
                         workflow file; no-op on workflows with no tiling node.
   --template NAME       Prompt template instead of the workflow's default
   --surface             3D material preset: texture_3d workflow + template + xy tiling
+  --alpha               Key out the background and write RGBA PNGs. Ignored for
+                        tiled textures, which must stay opaque.
+  --alpha-tolerance N   How close to the corner colour counts as background for
+                        --alpha (default: 30/255)
   -v, --verbose         Debug logging
 ```
 
@@ -318,9 +362,10 @@ options:
 **Workflow files** (`workflows/`) define the ComfyUI node graphs. Each has a `_meta` block that tells the CLI which nodes to inject prompts/seeds into. See [workflows/README.md](workflows/README.md) for format details.
 
 **Post-processing pipeline:**
-1. **Crop** -- detects subject bounding box from corner-sampled background color
-2. **Resize** -- nearest-neighbor downscale to target pixel-art sizes
-3. **Quantize** -- median-cut color reduction (default 32 colors) to force discrete palettes
+1. **Alpha** (with `--alpha`) -- border-connected background key with unpremultiplied colour
+2. **Crop** -- detects subject bounding box from corner-sampled background color
+3. **Resize** -- nearest-neighbor downscale to target pixel-art sizes
+4. **Quantize** -- median-cut color reduction (default 32 colors) to force discrete palettes
 
 ## Project structure
 

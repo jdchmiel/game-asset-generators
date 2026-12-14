@@ -143,6 +143,31 @@ not the seam.
 numbers and the eye disagree sometimes: a seam can measure badly and still hide
 in busy detail, or measure well and read as a grid line on a smooth surface.
 
+## Alpha output
+
+No workflow produces an alpha channel — diffusion checkpoints output RGB — so
+`generate_asset.py --alpha` does the keying after the download. Nothing has to
+be declared in `_meta` for it to work.
+
+It does touch the graph. `apply_alpha_prompts()` appends a suffix to the
+positive prompt (flat solid uniform background, no drop/cast/ground shadow, no
+reflection) and to the negative prompt (drop shadow, cast shadow, gradient
+background, vignette, …). A matte cannot separate a shadow the model painted
+*into* the silhouette, so asking for none is what makes the key clean.
+
+The negative node is found by tracing the graph, not by a hard-coded id:
+`find_negative_prompt_node()` returns the `CLIPTextEncode` feeding any node's
+`negative` input. That reaches all five workflows, including
+`controlnet_animation` and `hunyuanvideo_i2v`, where the sampler's `negative`
+comes from a `ControlNetApplyAdvanced` / video conditioning node — the text
+encoder upstream of it is still the right thing to reinforce. If no
+`CLIPTextEncode` is reachable, only the positive prompt is changed and a
+warning is logged.
+
+`--alpha` is force-disabled when a tiling node is enabled: a tiled texture is
+full-bleed, and transparent pixels in a wall surface would show whatever is
+behind it.
+
 ## Animation workflows
 
 The `controlnet_animation` workflow is used by `generate_animation.py` to generate animation frames.

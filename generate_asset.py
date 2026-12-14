@@ -102,6 +102,24 @@ TILING_MODES = {
 # must agree or the model wraps on one axis and the VAE on the other.
 TILING_NODE_TYPES = ("SeamlessTile", "MakeCircularVAE")
 
+# Diffusion models have no alpha channel, so a sprite is always rendered on a
+# flat background with a baked shadow. --alpha keys that background out, but
+# keying only works if the background is actually flat and the shadow is not
+# attached to the subject, so --alpha reinforces both in the prompt.
+ALPHA_PROMPT_SUFFIX = (
+    ", isolated single subject, flat solid uniform pale background, "
+    "no drop shadow, no cast shadow, no ground shadow, no reflection, "
+    "subject fully separated from the background"
+)
+
+# Appended to the workflow's negative prompt under --alpha. A baked shadow is
+# the main source of halos: it is a gray ramp that touches the silhouette, so a
+# matte cannot separate it from the subject.
+ALPHA_NEGATIVE_SUFFIX = (
+    ", drop shadow, cast shadow, ground shadow, contact shadow, reflection, "
+    "shadow under subject, gradient background, textured background, vignette"
+)
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(message)s",
@@ -212,6 +230,58 @@ def apply_tiling(workflow, mode):
     else:
         log.info("Tiling: %s → %r on node(s) %s", mode, value, ", ".join(touched))
     return touched
+
+
+def find_negative_prompt_node(workflow):
+    """Return the id of the `CLIPTextEncode` that carries the negative prompt.
+
+    Traced through the graph rather than hard-coded so it works for every
+    workflow. Two shapes have to be handled: the sampler's `negative` input can
+    be wired straight to a `CLIPTextEncode` (the texture and character
+    workflows), or to a node that *transforms* conditioning and takes its own
+    negative text as a second input — `ControlNetApplyAdvanced` and the
+    HunyuanVideo conditioning node both do this. So: prefer a direct
+    `CLIPTextEncode`, otherwise follow the conditioning node's own negative
+    input. Returns None if neither is found.
+    """
+    holders = [(node, ref[0])
+               for node in workflow.values()
+               if isinstance(node.get("inputs", {}).get("negative"), list)
+               for ref in [node["inputs"]["negative"]]]
+
+    for node, ref_id in holders:
+        if workflow.get(str(ref_id), {}).get("class_type") == "CLIPTextEncode":
+            return str(ref_id)
+
+    for node, ref_id in holders:
+        upstream = workflow.get(str(ref_id))
+        if not upstream:
+            continue
+        for value in upstream.get("inputs", {}).values():
+            if isinstance(value, list) and \
+                    workflow.get(str(value[0]), {}).get("class_type") == "CLIPTextEncode":
+                return str(value[0])
+    return None
+
+
+def apply_alpha_prompts(workflow, prompt_node):
+    """Rewrite prompts so the background is keyable and the shadow is absent.
+
+    Returns the negative node id that was changed, or None.
+    """
+    node = workflow[prompt_node]
+    node["inputs"]["text"] = node["inputs"].get("text", "") + ALPHA_PROMPT_SUFFIX
+
+    neg_id = find_negative_prompt_node(workflow)
+    if neg_id:
+        neg = workflow[neg_id]
+        neg["inputs"]["text"] = neg["inputs"].get("text", "") + ALPHA_NEGATIVE_SUFFIX
+        log.info("Alpha: reinforced flat background / no shadow in prompts "
+                 "(nodes %s, %s)", prompt_node, neg_id)
+    else:
+        log.warning("Alpha: no CLIPTextEncode negative node found; only the "
+                    "positive prompt was reinforced")
+    return neg_id
 
 
 # ---------------------------------------------------------------------------
@@ -360,33 +430,38 @@ def crop_to_subject(image_bytes, padding_pct=0.05):
 
     Detects background color from the 4 corners, finds pixels that differ
     significantly, crops to that bounding box with a small padding margin.
+    An existing alpha channel is used as the mask instead and is preserved, so
+    cropping an --alpha image does not flatten it back to RGB.
 
     Returns cropped image as PNG bytes. If subject fills >80% of frame,
     returns original unchanged.
     """
     img = Image.open(io.BytesIO(image_bytes))
-    if img.mode == "RGBA":
-        img = img.convert("RGB")
-    elif img.mode not in ("RGB",):
+    has_alpha = img.mode == "RGBA"
+    if not has_alpha and img.mode not in ("RGB",):
         img = img.convert("RGB")
 
     import numpy as np
     arr = np.array(img)
     h, w = arr.shape[:2]
 
-    # Sample background color from the 4 corners (average of 10px strips)
-    strip = max(1, min(h, w) // 20)
-    corners = np.vstack([
-        arr[:strip, :strip, :].reshape(-1, 3),
-        arr[:strip, -strip:, :].reshape(-1, 3),
-        arr[-strip:, :strip, :].reshape(-1, 3),
-        arr[-strip:, -strip:, :].reshape(-1, 3),
-    ])
-    bg_color = corners.mean(axis=0)
+    if has_alpha:
+        # The keying step already decided what is background; trust it.
+        mask = np.asarray(img.split()[3]) > 0
+    else:
+        # Sample background color from the 4 corners (average of 10px strips)
+        strip = max(1, min(h, w) // 20)
+        corners = np.vstack([
+            arr[:strip, :strip, :].reshape(-1, 3),
+            arr[:strip, -strip:, :].reshape(-1, 3),
+            arr[-strip:, :strip, :].reshape(-1, 3),
+            arr[-strip:, -strip:, :].reshape(-1, 3),
+        ])
+        bg_color = corners.mean(axis=0)
 
-    # Find pixels that differ from background by more than 30/255
-    diff = np.abs(arr.astype(np.int16) - bg_color.astype(np.int16)).max(axis=-1)
-    mask = diff > 30
+        # Find pixels that differ from background by more than 30/255
+        diff = np.abs(arr.astype(np.int16) - bg_color.astype(np.int16)).max(axis=-1)
+        mask = diff > 30
 
     rows, cols = np.where(mask)
     if len(rows) == 0:
@@ -421,21 +496,155 @@ def crop_to_subject(image_bytes, padding_pct=0.05):
     return buf.getvalue()
 
 
+def extract_alpha(image_bytes, tolerance=30, band=3):
+    """Key out the flat background a diffusion model rendered a sprite on.
+
+    Returns RGBA PNG bytes. The background is whatever the four corners agree
+    on, and only regions *connected to the image border* are removed, so a
+    pale patch inside the subject survives.
+
+    Two things make the matte clean rather than sticker-like:
+
+    1. Alpha is *derived* from how far each edge pixel sits between the
+       background colour and the subject colour, not produced by blurring a
+       hard cut. Blurring a binary mask invents a coverage value that has
+       nothing to do with the pixel, so the background it hides is still there.
+    2. The colour is then unpremultiplied against the background. The model
+       paints a soft edge, so an edge pixel really is
+       ``C = a*subject + (1-a)*bg``; dividing back out recovers the subject.
+       Without this the sprite keeps a fringe of the old background, which is
+       exactly what shows up when it is drawn over a dark level.
+
+    Args:
+        image_bytes: Source PNG/JPEG bytes (RGB).
+        tolerance: Max per-channel distance from the background colour still
+            treated as fully background. Automatically lowered when the subject
+            itself sits close to the background, so a low-contrast sprite is
+            either keyed correctly or refused -- never eaten.
+        band: How many pixels inside the silhouette are treated as the soft
+            edge and given a graded alpha. 0 gives a hard cut.
+
+    Returns:
+        PNG bytes with an alpha channel, or None if no background was found
+        (the caller keeps the RGB image).
+    """
+    import cv2
+    import numpy as np
+
+    img = Image.open(io.BytesIO(image_bytes))
+    if img.mode != "RGB":
+        img = img.convert("RGB")
+    arr = np.asarray(img, dtype=np.int16)
+    h, w = arr.shape[:2]
+
+    # Background colour from the corner strips, same estimator crop_to_subject
+    # uses so the two steps agree about what "background" means.
+    strip = max(1, min(h, w) // 20)
+    bg = np.vstack([
+        arr[:strip, :strip].reshape(-1, 3),
+        arr[:strip, -strip:].reshape(-1, 3),
+        arr[-strip:, :strip].reshape(-1, 3),
+        arr[-strip:, -strip:].reshape(-1, 3),
+    ]).mean(axis=0)
+
+    diff = np.abs(arr - bg.astype(np.int16)).max(axis=-1)
+
+    def border_background(threshold):
+        """Near-background regions that touch the image border."""
+        _, labels = cv2.connectedComponents((diff <= threshold).astype(np.uint8), 8)[:2]
+        bg_ids = set(labels[0, :]) | set(labels[-1, :]) | set(labels[:, 0]) | set(labels[:, -1])
+        bg_ids.discard(0)
+        return np.isin(labels, list(bg_ids))
+
+    def subject_level(mask):
+        """How far a solid part of the subject sits from the background."""
+        k = 2 * band + 1
+        core = cv2.erode((~mask).astype(np.uint8), np.ones((k, k), np.uint8)) > 0
+        return float(np.percentile(diff[core], 50)) if core.any() else float(diff.max())
+
+    bg_mask = border_background(tolerance)
+    if not 0.01 <= bg_mask.mean() <= 0.98:
+        log.warning("Alpha: %.0f%% of the image looks like background, not keying",
+                    bg_mask.mean() * 100)
+        return None
+
+    # A tolerance that is fine for a high-contrast sprite can eat a low-contrast
+    # one: if the subject only sits 50/255 away from the background, treating
+    # everything within 30 as background keeps almost none of the sprite and
+    # leaves the graded band measuring a span that is mostly tolerance. Never
+    # let the threshold exceed half the subject's own contrast.
+    full = subject_level(bg_mask)
+    effective = min(tolerance, 0.5 * full)
+    if effective < tolerance:
+        log.info("Alpha: subject contrast is only %.0f, lowering the background "
+                 "threshold from %d to %.0f", full, tolerance, effective)
+        bg_mask = border_background(effective)
+        if not 0.01 <= bg_mask.mean() <= 0.98:
+            log.warning("Alpha: %.0f%% of the image looks like background, not keying",
+                        bg_mask.mean() * 100)
+            return None
+        full = subject_level(bg_mask)
+
+    # Graded matte. Pixels within `band` of the keyed region get an alpha
+    # proportional to how far their colour has moved away from the background,
+    # scaled by how far a solid part of the subject typically sits from it. The
+    # scale has to be measured from this image: a pale subject on a pale
+    # background only moves a little, and a fixed scale would call those pixels
+    # half-transparent.
+    alpha = np.where(bg_mask, 0.0, 1.0).astype(np.float32)
+    if band > 0:
+        ksize = 2 * band + 1
+        near_bg = cv2.dilate(bg_mask.astype(np.uint8),
+                             np.ones((ksize, ksize), np.uint8)) > 0
+        edge = near_bg & ~bg_mask
+        span = max(full - effective, 1.0)
+        graded = np.clip((diff.astype(np.float32) - effective) / span, 0.0, 1.0)
+        alpha[edge] = graded[edge]
+
+    # Round, not truncate: 254.99 would make the whole sprite slightly
+    # transparent, which reads as a wash of whatever is behind it. Use the
+    # rounded matte for the unpremultiply too, so a=255 pixels keep their
+    # observed colour exactly.
+    alpha_u8 = np.clip(np.rint(alpha * 255), 0, 255).astype(np.uint8)
+    a3 = (alpha_u8.astype(np.float32) / 255.0)[..., None]
+    rgb = arr.astype(np.float32)
+    # C_true = (C_obs - (1-a)*bg) / a. Where a is tiny the result is undefined,
+    # so clamp the divisor and let alpha hide those pixels anyway.
+    subject = (rgb - (1.0 - a3) * bg.astype(np.float32)) / np.maximum(a3, 1.0 / 255.0)
+    subject = np.clip(subject, 0, 255).astype(np.uint8)
+
+    out = np.dstack([subject, alpha_u8])
+    log.info("Alpha: keyed %.0f%% of the frame as background (bg=%s, threshold %.0f, "
+             "%d graded edge px)", bg_mask.mean() * 100, np.round(bg).astype(int).tolist(),
+             effective, int(((alpha_u8 > 0) & (alpha_u8 < 255)).sum()))
+
+    buf = io.BytesIO()
+    Image.fromarray(out, "RGBA").save(buf, format="PNG")
+    return buf.getvalue()
+
+
 def resize_image(image_bytes, target_width, target_height, palette_colors=256):
     """Resize and quantize image_bytes for crisp pixel-art output.
 
     Steps:
     1. NEAREST-neighbor resize to target (preserves sharp edges).
-    2. Color quantization with ordered dithering to reduce the palette,
-       which forces muddy gradients from SD into discrete pixel-art colors.
+    2. Color quantization with median-cut to reduce the palette, which forces
+       muddy gradients from SD into discrete pixel-art colors.
+
+    An alpha channel survives both steps: it is resized with NEAREST alongside
+    the colour and reattached after quantization, so --alpha presets are real
+    RGBA rather than being flattened onto black. Fully transparent pixels are
+    zeroed before quantization because their colour is undefined after
+    unpremultiplying, and leaving it in would steal palette entries from the
+    sprite itself.
 
     Returns the processed image as PNG bytes.
     """
     img = Image.open(io.BytesIO(image_bytes))
+    alpha = None
     if img.mode == "RGBA":
-        bg = Image.new("RGB", img.size, (0, 0, 0))
-        bg.paste(img, mask=img.split()[3])
-        img = bg
+        alpha = img.split()[3]
+        img = img.convert("RGB")
     elif img.mode not in ("RGB", "L"):
         img = img.convert("RGB")
 
@@ -443,13 +652,25 @@ def resize_image(image_bytes, target_width, target_height, palette_colors=256):
 
     # Step 1: Nearest-neighbor resize
     resized = img.resize((target_width, target_height), Image.NEAREST)
+    if alpha is not None:
+        alpha = alpha.resize((target_width, target_height), Image.NEAREST)
     log.info("Resized %s → %dx%d", original_size, target_width, target_height)
 
-    # Step 2: Quantize to limited palette (ordered dithering preserves detail)
+    # Step 2: Quantize to limited palette (median-cut preserves pixel-art edges)
     if resized.mode == "RGB":
+        if alpha is not None:
+            # Hide the undefined colour behind transparency from the palette.
+            import numpy as np
+            arr = np.asarray(resized).copy()
+            arr[np.asarray(alpha) == 0] = 0
+            resized = Image.fromarray(arr, "RGB")
         quantized = resized.quantize(colors=palette_colors, method=Image.Quantize.MEDIANCUT)
         resized = quantized.convert("RGB")
         log.info("Quantized palette to %d colors", palette_colors)
+
+    if alpha is not None:
+        resized = resized.convert("RGBA")
+        resized.putalpha(alpha)
 
     buf = io.BytesIO()
     resized.save(buf, format="PNG")
@@ -462,7 +683,8 @@ def resize_image(image_bytes, target_width, target_height, palette_colors=256):
 
 def generate_asset(prompt, output_dir=None, seed=None,
                      palette_colors=32, workflow_name=DEFAULT_WORKFLOW,
-                     tiling=None, template_name=None):
+                     tiling=None, template_name=None, alpha=False,
+                     alpha_tolerance=30):
     """Generate a sprite via ComfyUI, save original + multiple resized versions.
 
     Args:
@@ -475,6 +697,11 @@ def generate_asset(prompt, output_dir=None, seed=None,
             value baked into the workflow file.
         template_name: Prompt template override (e.g. "texture_3d"). None uses
             the workflow's _meta prompt_template.
+        alpha: Key out the background and write RGBA PNGs. Also reinforces a
+            flat background and no baked shadow in the prompt, since a matte
+            cannot separate a shadow that is painted onto the silhouette.
+        alpha_tolerance: Per-channel distance from the corner colour still
+            treated as background when alpha is set.
 
     Returns:
         List of paths to all saved image files.
@@ -518,6 +745,13 @@ def generate_asset(prompt, output_dir=None, seed=None,
     workflow[prompt_node]["inputs"]["text"] = full_prompt
     log.info("Positive prompt: %r", full_prompt)
 
+    if alpha and preserves_seam:
+        log.warning("Alpha: ignored, because a tiled texture must be opaque — "
+                    "transparent pixels would show whatever is behind the surface")
+        alpha = False
+    if alpha:
+        apply_alpha_prompts(workflow, prompt_node)
+
     # Set seed (supports both 'seed' and 'noise_seed' for KSamplerAdvanced)
     sampler = workflow.get(seed_node, {})
     if seed is not None:
@@ -546,7 +780,9 @@ def generate_asset(prompt, output_dir=None, seed=None,
         # Download raw generation
         image_bytes = download_image(filename, subfolder, type_)
 
-        # Save original (raw ComfyUI output)
+        # Save original (raw ComfyUI output). Kept as the model produced it so
+        # the keying step can be re-run with a different tolerance without
+        # paying for another generation.
         ts = time.strftime("%Y%m%d_%H%M%S")
         safe_prompt = prompt.replace(" ", "_").replace(",", "_")[:50]
         original_name = f"{ts}_{safe_prompt}_original.png"
@@ -555,15 +791,29 @@ def generate_asset(prompt, output_dir=None, seed=None,
             f.write(image_bytes)
         log.info("Saved original: %s (%d bytes)", original_path, len(image_bytes))
 
+        # Key out the background the model painted the sprite on.
+        work_bytes = image_bytes
+        if alpha:
+            keyed = extract_alpha(image_bytes, tolerance=alpha_tolerance)
+            if keyed is None:
+                log.warning("Alpha: falling back to opaque output")
+            else:
+                work_bytes = keyed
+                alpha_name = f"{ts}_{safe_prompt}_alpha.png"
+                alpha_path = os.path.join(output_dir, alpha_name)
+                with open(alpha_path, "wb") as f:
+                    f.write(keyed)
+                log.info("Saved alpha: %s (%d bytes)", alpha_path, len(keyed))
+
         # Crop to subject (removes empty background). Skipped for tiled
         # textures: they have no background, and cropping shifts the wrapped
         # edge off the image border, which breaks the seam.
         if preserves_seam:
-            cropped_bytes = image_bytes
+            cropped_bytes = work_bytes
             log.info("Skipping subject crop: texture is tiled (%s), cropping would break the seam",
                      ", ".join(tiled_axes))
         else:
-            cropped_bytes = crop_to_subject(image_bytes)
+            cropped_bytes = crop_to_subject(work_bytes)
             cropped_name = f"{ts}_{safe_prompt}_cropped.png"
             cropped_path = os.path.join(output_dir, cropped_name)
             with open(cropped_path, "wb") as f:
@@ -573,6 +823,8 @@ def generate_asset(prompt, output_dir=None, seed=None,
         # Generate all standard pixel-art sizes from the cropped image (the
         # uncropped original when the texture is tiled)
         paths = [original_path]
+        if alpha and work_bytes is not image_bytes:
+            paths.append(alpha_path)
         if not preserves_seam:
             paths.append(cropped_path)
         for w, h in RESOLUTION_PRESETS:
@@ -634,6 +886,16 @@ def main():
                              "supplies lighting, so the output is a flat "
                              "non-directional albedo that wraps on both axes. An "
                              "explicit -w/--template/--tiling overrides that part.")
+    parser.add_argument("--alpha", action="store_true",
+                        help="Key out the background and write RGBA PNGs "
+                             "(*_alpha.png and the size presets). Also asks the "
+                             "model for a flat background with no baked shadow, "
+                             "which is what makes a clean matte possible. "
+                             "Ignored for tiled textures, which must be opaque.")
+    parser.add_argument("--alpha-tolerance", type=int, default=30, metavar="N",
+                        help="How close to the corner colour counts as background "
+                             "for --alpha (default: %(default)d/255). Raise it if "
+                             "a fringe survives, lower it if the subject is eaten.")
     parser.add_argument("-v", "--verbose", action="store_true",
                         help="Enable debug logging")
     args = parser.parse_args()
@@ -654,7 +916,8 @@ def main():
     try:
         paths = generate_asset(args.prompt, args.output_dir, args.seed,
                                palette_colors=args.palette, workflow_name=workflow_name,
-                               tiling=tiling, template_name=template)
+                               tiling=tiling, template_name=template,
+                               alpha=args.alpha, alpha_tolerance=args.alpha_tolerance)
         print(f"\nOK: Generated {len(paths)} files:")
         for p in paths:
             print(f"  {p}")
