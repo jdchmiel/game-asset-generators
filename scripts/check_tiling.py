@@ -27,9 +27,12 @@ Usage:
 Exit status is 0 if every texture passes on both axes, 1 otherwise, so this can
 gate a batch.
 
-Measure the _original output, not the small presets: nearest-neighbour
-downsampling averages blocks of pixels, so opposite edge blocks simply become
-different content and a cleanly tiling source can still fail at 16x16.
+Measure the _original output *and* the size you intend to ship. A small preset
+is a downsample: at 16x16 a 768px source is averaged over 48px blocks, so
+opposite edge blocks simply become different content and a cleanly tiling
+source can still fail. That is the downsample, not the seam. The converse also
+bites -- a source can pass every axis at full resolution and still fail at the
+128px a game loads -- so a full-resolution pass is not permission to ship.
 
 The ratio test is skipped (printed as "flat") on an axis whose interior
 baseline is below --min-baseline, because dividing by a near-zero baseline

@@ -18,13 +18,19 @@ Do **not** use this for pixel-art sprites or side-scroller backgrounds; use
 
 ```bash
 .venv/bin/python generate_asset.py "grey granite rock material, rough weathered stone surface" \
-    --surface --pbr --pbr-material stone --tiling xy --size 128x128 --count 16
+    --surface --pbr --pbr-material stone --count 16 -o outputs/sweep
 ```
 
 `--surface` selects the `texture_3d` workflow + template and `--tiling xy`.
 `--pbr` derives the extra maps; `--pbr-material` picks the roughness/height
 presets and is one of `generic`, `metal`, `stone`, `wood` — there is **no**
-`rock`. `--size` needs the `WIDTHxHEIGHT` form (a bare `512` is an error).
+`rock`. `--size` needs the `WIDTHxHEIGHT` form (a bare `512` is an error), and
+you should leave it alone: the template wants its 768px generation size, and the
+tool downscales to the shippable size for you.
+
+Each run writes the full-res map set **and** a game-ready set at 128px
+(`*_128x128_normal.png` etc.). It also skips the 16/32/64px presets, because a
+material below 128px cannot wrap.
 
 ## The workflow that actually works
 
@@ -40,24 +46,30 @@ presets and is one of `generic`, `metal`, `stone`, `wood` — there is **no**
 3. **Gate at the size the game loads, not the generator's size.** This is the
    trap: a texture can pass 16/16 axes at the 768px source and still fail at
    128px, because downscaling makes opposite edge blocks into different content.
-   Downscale first, then check:
+   Check the 128px output the tool already wrote:
 
    ```bash
-   .venv/bin/python scripts/check_tiling.py path/to/*.png
+   .venv/bin/python scripts/check_tiling.py outputs/sweep/*_128x128.png \
+       outputs/sweep/*_128x128_normal.png outputs/sweep/*_128x128_rough.png
    ```
 
-4. **Derive the maps from the downscaled albedo, not from the full-res one.**
-   A normal map is a derivative image: downscaling it averages neighbouring
-   normals, which is not the same as the normal map of the downscaled height
-   field, and the averaging differs at the wrap border from the interior.
-   Deriving after the resize took a failing wall normal from ratio 0.90 to 0.75
-   OK. Derive height from the *unquantized* downscale (`palette=0`) so median-cut
-   banding doesn't become fake steps.
+   Exit status is 0/1, so this gates a batch. Expect to reject most seeds here
+   even after they passed at full resolution.
+
+4. **Use the `*_128x128_*` maps, not the full-res ones downscaled afterwards.**
+   The tool derives them from the *downscaled* albedo on purpose. A normal map
+   is a derivative image: downscaling it averages neighbouring normals, which is
+   not the same as the normal map of the downscaled height field, and the
+   averaging differs at the wrap border from the interior. That order took a
+   failing wall normal from ratio 0.90 to 0.75 OK. Height comes from the
+   *unquantized* downscale so median-cut banding can't become fake steps.
+
+   To re-derive by hand (different strength, or an older output):
 
    ```python
-   from generate_asset import resize_image, derive_pbr_maps, MATERIAL_PALETTE
-   albedo = resize_image(raw, 128, 128, MATERIAL_PALETTE, smooth=True)
-   maps = derive_pbr_maps(resize_image(raw, 128, 128, 0, smooth=True), material='stone')
+   from generate_asset import derive_material_set, MATERIAL_PALETTE
+   maps = derive_material_set(raw, (128, 128), MATERIAL_PALETTE,
+                              pbr_material="stone")   # albedo/normal/rough/height/ao
    ```
 
 5. **Sanity-check coverage.** A texture with holes looks fine in a thumbnail.

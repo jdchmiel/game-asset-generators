@@ -46,6 +46,14 @@ DEFAULT_WORKFLOW = "texture_tile"
 PIXEL_ART_PALETTE = 32
 MATERIAL_PALETTE = 256
 
+# Smallest preset worth writing for a 3D material. Below this a tile cannot
+# wrap: downscaling turns opposite edge blocks into different content, so the
+# seam stops being just another internal jump. Measured on the cave-crawler
+# rock set -- 16x16 and 32x32 failed both axes, 64x64 failed x, 128x128 passed
+# both, and the failures were identical at 256 and 32 colours, so this is a
+# resolution limit and not something a bigger palette can fix.
+MATERIAL_MIN_PRESET = 128
+
 # Standard pixel-art tile sizes to always generate
 RESOLUTION_PRESETS = [
     (16, 16),   # Tiny sprites / HUD icons
@@ -995,6 +1003,36 @@ def resolve_palette(palette_colors, material=False):
     return MATERIAL_PALETTE if material else PIXEL_ART_PALETTE
 
 
+def derive_material_set(source_bytes, size, palette, strength=1.0,
+                        pbr_material="generic", tiling=True):
+    """Derive a game-ready map set at `size` from a full-resolution albedo.
+
+    Downscale first, then derive -- the opposite of deriving at full
+    resolution and resizing the maps afterwards. A normal map is a derivative
+    image: downscaling it averages neighbouring normals, which is not the
+    normal map of the downscaled height field, and the averaging differs at
+    the wrap border from the interior. Deriving after the resize keeps every
+    map consistent with the albedo a game actually samples, and it is what
+    took the cave-crawler wall normal from a failing 0.83 edge ratio to a
+    passing 0.75.
+
+    Height is derived from the *unquantized* downscale so median-cut banding
+    cannot become fake steps in the normal. Normal and rough are linear data
+    and are never quantized; only the albedo is.
+
+    Returns {suffix: png_bytes} including the quantized "albedo".
+    """
+    w, h = size
+    out = {"albedo": resize_image(source_bytes, w, h, palette, smooth=True)}
+    height_base = resize_image(source_bytes, w, h, 0, smooth=True)
+    maps = derive_pbr_maps(height_base, strength=strength,
+                           material=pbr_material)
+    for suffix in PBR_MAP_SUFFIXES:
+        if suffix != "albedo":
+            out[suffix] = maps[suffix]
+    return out
+
+
 def _wrap_pad(img, pad):
     """Pad an image with its own opposite edges.
 
@@ -1349,14 +1387,22 @@ def _generate_one(prompt, output_dir, seed, *, palette_colors, workflow_name,
                 paths_map.append(map_path)
 
         # Generate all standard pixel-art sizes from the cropped image (the
-        # uncropped original when the texture is tiled)
+        # uncropped original when the texture is tiled). A 3D material skips
+        # the presets below MATERIAL_MIN_PRESET: at those sizes opposite edge
+        # blocks become different content, so the tile stops wrapping and the
+        # file is a trap for whoever consumes the folder.
         paths = [original_path]
         paths.extend(paths_map)
         if alpha and work_bytes is not image_bytes:
             paths.append(alpha_path)
         if not preserves_seam:
             paths.append(cropped_path)
+        skipped = []
+        written_sizes = []
         for w, h in RESOLUTION_PRESETS:
+            if material and min(w, h) < MATERIAL_MIN_PRESET:
+                skipped.append(f"{w}x{h}")
+                continue
             resized = resize_image(cropped_bytes, w, h, palette, smooth=material)
             out_name = f"{stem}_{w}x{h}.png"
             out_path = os.path.join(output_dir, out_name)
@@ -1364,6 +1410,34 @@ def _generate_one(prompt, output_dir, seed, *, palette_colors, workflow_name,
                 f.write(resized)
             log.info("Saved %sx%s: %s (%d bytes)", w, h, out_path, len(resized))
             paths.append(out_path)
+            written_sizes.append((w, h))
+        if skipped:
+            log.info("Skipped presets %s: a 3D material below %dpx does not "
+                     "wrap (measured on the cave-crawler rock set). Ship the "
+                     "%dpx albedo and let the engine mipmap it.",
+                     ", ".join(skipped), MATERIAL_MIN_PRESET, MATERIAL_MIN_PRESET)
+
+        # Game-ready map set: derived *from the downscaled albedo* rather than
+        # downscaled after the fact, so every map agrees with the texture the
+        # engine samples. See derive_material_set for why the order matters.
+        for w, h in written_sizes:
+            if not (material and pbr and w == h
+                    and min(w, h) >= MATERIAL_MIN_PRESET):
+                continue
+            ship = derive_material_set(cropped_bytes, (w, h), palette,
+                                       strength=pbr_strength,
+                                       pbr_material=pbr_material,
+                                       tiling=preserves_seam)
+            for suffix in PBR_MAP_SUFFIXES:
+                if suffix == "albedo":
+                    continue  # already written as {stem}_{w}x{h}.png
+                map_name = f"{stem}_{w}x{h}_{suffix}.png"
+                map_path = os.path.join(output_dir, map_name)
+                with open(map_path, "wb") as f:
+                    f.write(ship[suffix])
+                log.info("Saved %s map at %sx%s: %s (%d bytes)", suffix, w, h,
+                         map_path, len(ship[suffix]))
+                paths.append(map_path)
 
         return paths
 
@@ -1439,10 +1513,14 @@ def main():
     parser.add_argument("--pbr", action=argparse.BooleanOptionalAction, default=None,
                         help="Derive a 3D material map set from the albedo and "
                              "write *_albedo/_normal/_rough/_height/_ao.png at "
-                             "the generation size. Implied by --surface; use "
-                             "--no-pbr to turn it off. Done locally (no extra "
-                             "generation, no VRAM), so the maps can be re-derived "
-                             "later with a different --pbr-strength.")
+                             "the generation size, plus a game-ready set at "
+                             f"{MATERIAL_MIN_PRESET}x{MATERIAL_MIN_PRESET} "
+                             "(normal/rough derived from the downscaled albedo, "
+                             "which is what actually tiles). Implied by "
+                             "--surface; use --no-pbr to turn it off. Done "
+                             "locally (no extra generation, no VRAM), so the "
+                             "maps can be re-derived later with a different "
+                             "--pbr-strength.")
     parser.add_argument("--pbr-material", choices=sorted(PBR_MATERIAL_PRESETS),
                         default="generic",
                         help="Material preset the PBR maps are derived with "

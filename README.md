@@ -573,6 +573,9 @@ options:
 
 The PBR step runs at generation size, before the resize presets, and always
 reads the opaque albedo so a key edge cannot become a ring in the normal map.
+For a 3D material it also writes a **game-ready set** at the shipped size
+(`*_128x128_normal.png` and friends), derived from the *downscaled* albedo --
+see the next section for why that order matters.
 
 ### Pixel-art post-processing is wrong for 3D materials
 
@@ -597,6 +600,29 @@ Measured on a 512px sandstone albedo, the 128px preset's wrap jump went from
 128px preset now passes `check_tiling.py` on both axes, which it previously
 failed. Override the palette with `-p` if you want a deliberately chunky
 material, and use `-p 0` to skip quantization entirely.
+
+### A 3D material below 128px cannot tile, so it is not written
+
+The smooth downscale fixes the *seam* sub-gate at every size, but not the
+*edge-vs-interior ratio* sub-gate, and no palette fixes that. Re-measured on the
+shipped cave-crawler rock set at each preset, with the palette as the only
+variable:
+
+| Preset | 256 colours | 32 colours |
+|--------|-------------|------------|
+| 16x16  | fails x, y  | fails x, y |
+| 32x32  | fails x, y  | fails x, y |
+| 64x64  | fails x     | fails x    |
+| 128x128| passes      | passes     |
+
+Identical verdicts at 256 and 32 colours, so this is a resolution limit, not a
+quantization one: at 16px a 768px source is averaged over 48px blocks, so an
+edge block and its opposite are simply different content and the seam stops
+being just another internal jump. Material mode therefore skips the presets
+below `MATERIAL_MIN_PRESET` (128) and says so in the log, rather than leaving
+files in the folder that a consumer would have to know not to use. Ship the
+128px albedo and let the engine mipmap it. Pixel-art runs are unchanged and
+still get all six presets.
 
 ## Project structure
 

@@ -145,11 +145,16 @@ Measured on `mossy stone brick wall` at seed 42 (`seam/limit`, ratio):
 The middle row is the signature of correct per-axis control: the x axis wraps
 and the y axis does not. The bottom row is the intentional negative control.
 
-Measure the `_original` output. The small presets are nearest-neighbor
-downsamples, and at 16x16 a 768px source is averaged over 48px blocks, so the
-edge block and its opposite are simply different content — the 16x16 preset
-fails the x axis even when the source tiles perfectly. That is the downsample,
-not the seam.
+Measure the `_original` output *and* the size you intend to ship. The two
+gates catch different things. A small preset is a downsample, and at 16x16 a
+768px source is averaged over 48px blocks, so the edge block and its opposite
+are simply different content — the 16x16 preset fails the x axis even when the
+source tiles perfectly. That is the downsample, not the seam. But the reverse
+also happens: a source can pass 16/16 axes at 768px and still fail at the 128px
+a game actually loads, which is how a "verified" cave wall texture shipped with
+a visible seam. Gate the shipped size, and if it fails, downscale first and
+derive the PBR maps from the downscaled albedo rather than the other way round.
+Material mode skips presets below 128px for this reason.
 
 `--preview DIR` writes a 4x4 tiled copy of each image for eyeballing. The
 numbers and the eye disagree sometimes: a seam can measure badly and still hide
