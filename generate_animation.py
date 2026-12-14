@@ -299,19 +299,19 @@ def build_animation_workflow(
             "class_type": "CheckpointLoaderSimple",
             "_meta": {"title": "Load Checkpoint"}
         },
-        # Encode base image to latent
+        # Encode base image to latent. LoadImage's input is named "image" and
+        # VAEEncode's is named "pixels" -- older/alternative spellings such as
+        # "filename" and "samples" are rejected by the API.
         "2": {
             "inputs": {
-                "filename": os.path.basename(base_image_path),
-                "subfolder": "",
-                "type": "input"
+                "image": os.path.basename(base_image_path)
             },
             "class_type": "LoadImage",
             "_meta": {"title": "Load Base Image"}
         },
         "3": {
             "inputs": {
-                "samples": [
+                "pixels": [
                     "2",
                     0
                 ],
@@ -326,9 +326,7 @@ def build_animation_workflow(
         # Load pose skeleton
         "4": {
             "inputs": {
-                "filename": os.path.basename(pose_image_path),
-                "subfolder": "",
-                "type": "input"
+                "image": os.path.basename(pose_image_path)
             },
             "class_type": "LoadImage",
             "_meta": {"title": "Load Pose Skeleton"}
@@ -388,7 +386,10 @@ def build_animation_workflow(
                     0
                 ]
             },
-            "class_type": "ControlNetApply",
+            # ControlNetApply only accepts/produces a single conditioning. The
+            # positive + negative inputs (and the two-conditioning output the
+            # KSampler below reads) require the Advanced variant.
+            "class_type": "ControlNetApplyAdvanced",
             "_meta": {"title": "Apply ControlNet"}
         },
         # KSampler (img2img)
@@ -517,8 +518,8 @@ def generate_frame(
     workflow = build_animation_workflow(
         base_image_path, pose_image_path, prompt, seed, denoise, control_strength
     )
-    workflow["2"]["inputs"]["filename"] = base_name
-    workflow["4"]["inputs"]["filename"] = pose_name
+    workflow["2"]["inputs"]["image"] = base_name
+    workflow["4"]["inputs"]["image"] = pose_name
 
     # Connect and queue
     ws_url = f"ws://{COMFYUI_SERVER_ADDRESS}/ws?client_id={client_id}"

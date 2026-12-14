@@ -88,7 +88,7 @@ The `controlnet_animation` workflow is used by `generate_animation.py` to genera
 ### Required models on ComfyUI server
 - `DreamShaper_8.safetensors` (SD1.5 checkpoint)
 - `control_v11p_sd15_openpose_fp16.safetensors` (ControlNet OpenPose)
-- `comfyui_controlnet_aux` custom node (for DWPose_Preprocessor)
+- `comfyui_controlnet_aux` custom node (for DWPreprocessor)
 
 ### _meta extensions for animation
 In addition to the standard `_meta` fields, animation workflows support:

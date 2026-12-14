@@ -26,7 +26,7 @@
     }
   },
   "2": {
-    "class_type": "UNetLoaderGGUF",
+    "class_type": "UnetLoaderGGUF",
     "inputs": {
       "unet_name": "hunyuanvideo1.5_480p_i2v_cfg_distilled-Q4_K_M.gguf"
     },

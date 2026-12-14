@@ -3,18 +3,18 @@
     "name": "controlnet_animation",
     "description": "img2img with ControlNet OpenPose for animation frames",
     "prompt_node": "6",
-    "seed_node": "3",
+    "seed_node": "9",
     "seed_field": "seed",
-    "latent_node": "5",
     "prompt_template": "animation",
     "preferred_min": 512,
     "mode": "animation",
     "denoise": 0.45,
     "controlnet_strength": 0.8,
-    "controlnet_node": "4",
-    "controlnet_model_node": "7",
-    "image_encode_node": "8",
-    "vae_node": "9"
+    "controlnet_apply_node": "8",
+    "controlnet_model_node": "5",
+    "base_image_node": "2",
+    "pose_image_node": "4",
+    "notes": "No latent_node: the latent comes from VAEEncode (node 3) on the base image, so resolution follows the base image rather than an EmptyLatentImage. The pose input is a skeleton rendered by pose_library.py, so it goes straight into ControlNetApplyAdvanced and no pose preprocessor is needed. generate_animation.py builds this graph itself; this file is the equivalent reference for running it via the ComfyUI UI."
   },
   "1": {
     "inputs": {
@@ -27,8 +27,7 @@
   },
   "2": {
     "inputs": {
-      "filename": "",
-      "image": "url"
+      "image": ""
     },
     "class_type": "LoadImage",
     "_meta": {
@@ -37,62 +36,36 @@
   },
   "3": {
     "inputs": {
-      "seed": 42,
-      "steps": 20,
-      "cfg": 7,
-      "sampler_name": "euler",
-      "scheduler": "normal",
-      "denoise": 0.45,
-      "model": [
-        "4",
+      "pixels": [
+        "2",
         0
       ],
-      "positive": [
-        "6",
-        0
-      ],
-      "negative": [
-        "7",
-        0
-      ],
-      "latent_image": [
-        "5",
-        0
+      "vae": [
+        "1",
+        2
       ]
     },
-    "class_type": "KSampler",
+    "class_type": "VAEEncode",
     "_meta": {
-      "title": "KSampler (img2img)"
+      "title": "VAE Encode"
     }
   },
   "4": {
     "inputs": {
-      "strength": 0.8,
-      "start_percent": 0.0,
-      "end_percent": 1.0,
-      "positive": [
-        "6",
-        0
-      ],
-      "conditioning": [
-        "8",
-        0
-      ]
+      "image": ""
     },
-    "class_type": "ControlNetApply",
+    "class_type": "LoadImage",
     "_meta": {
-      "title": "Apply ControlNet"
+      "title": "Load Pose Skeleton"
     }
   },
   "5": {
     "inputs": {
-      "width": 512,
-      "height": 512,
-      "batch_size": 1
+      "control_net_name": "control_v11p_sd15_openpose_fp16.safetensors"
     },
-    "class_type": "EmptyLatentImage",
+    "class_type": "ControlNetLoader",
     "_meta": {
-      "title": "Empty Latent Image"
+      "title": "Load ControlNet Model"
     }
   },
   "6": {
@@ -123,17 +96,65 @@
   },
   "8": {
     "inputs": {
-      "control_net_name": "control_v11p_sd15_openpose_fp16.safetensors"
+      "strength": 0.8,
+      "start_percent": 0.0,
+      "end_percent": 1.0,
+      "positive": [
+        "6",
+        0
+      ],
+      "negative": [
+        "7",
+        0
+      ],
+      "control_net": [
+        "5",
+        0
+      ],
+      "image": [
+        "4",
+        0
+      ]
     },
-    "class_type": "ControlNetLoader",
+    "class_type": "ControlNetApplyAdvanced",
     "_meta": {
-      "title": "Load ControlNet Model"
+      "title": "Apply ControlNet"
     }
   },
   "9": {
     "inputs": {
-      "samples": [
+      "seed": 42,
+      "steps": 20,
+      "cfg": 7,
+      "sampler_name": "euler",
+      "scheduler": "normal",
+      "denoise": 0.45,
+      "model": [
+        "1",
+        0
+      ],
+      "positive": [
+        "8",
+        0
+      ],
+      "negative": [
+        "8",
+        1
+      ],
+      "latent_image": [
         "3",
+        0
+      ]
+    },
+    "class_type": "KSampler",
+    "_meta": {
+      "title": "KSampler (img2img)"
+    }
+  },
+  "10": {
+    "inputs": {
+      "samples": [
+        "9",
         0
       ],
       "vae": [
@@ -146,26 +167,17 @@
       "title": "VAE Decode"
     }
   },
-  "10": {
+  "11": {
     "inputs": {
       "filename_prefix": "animation_frame",
       "images": [
-        "9",
+        "10",
         0
       ]
     },
     "class_type": "SaveImage",
     "_meta": {
       "title": "Save Image"
-    }
-  },
-  "11": {
-    "inputs": {
-      "image": "url"
-    },
-    "class_type": "DWPose_Preprocessor",
-    "_meta": {
-      "title": "DWPreprocessor (Pose Estimation)"
     }
   }
 }

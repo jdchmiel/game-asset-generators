@@ -86,7 +86,7 @@ check "Pixel Art XL LoRA" "curl -sf '${BASE}/object_info/LoraLoader' | grep -q '
 check "SDXL VAE" "curl -sf '${BASE}/object_info/VAELoader' | grep -q 'sdxl_vae_1.0'"
 
 # 7. Custom nodes
-check "DWPose_Preprocessor (ControlNet-Aux)" "curl -sf '${BASE}/object_info/DWPose_Preprocessor'"
+check "DWPreprocessor (ControlNet-Aux)" "curl -sf '${BASE}/object_info/DWPreprocessor'"
 check "SeamlessTile node" "curl -sf '${BASE}/object_info/SeamlessTile'"
 check "PixelArtDetectorConverter node" "curl -sf '${BASE}/object_info/PixelArtDetectorConverter'"
 
@@ -95,11 +95,11 @@ if [[ "$CHECK_HUNYUANVIDEO" == true ]]; then
     echo ""
     echo "HunyuanVideo 1.5 checks:"
     echo "----------------------------------------"
-    check "UNetLoaderGGUF (ComfyUI-GGUF)" "curl -sf '${BASE}/object_info/UNetLoaderGGUF'"
+    check "UnetLoaderGGUF (ComfyUI-GGUF)" "curl -sf '${BASE}/object_info/UnetLoaderGGUF'"
     check "DualCLIPLoader node" "curl -sf '${BASE}/object_info/DualCLIPLoader'"
     check "CLIPVisionLoader node" "curl -sf '${BASE}/object_info/CLIPVisionLoader'"
     check "HunyuanVideo15ImageToVideo node" "curl -sf '${BASE}/object_info/HunyuanVideo15ImageToVideo'"
-    check "HunyuanVideo 1.5 GGUF model" "curl -sf '${BASE}/object_info/UNetLoaderGGUF' | grep -q 'hunyuanvideo1.5'"
+    check "HunyuanVideo 1.5 GGUF model" "curl -sf '${BASE}/object_info/UnetLoaderGGUF' | grep -q 'hunyuanvideo1.5'"
     check "HunyuanVideo 1.5 VAE" "curl -sf '${BASE}/object_info/VAELoader' | grep -q 'hunyuanvideo15_vae_fp16'"
     check "Qwen2.5-VL text encoder" "curl -sf '${BASE}/object_info/DualCLIPLoader' | grep -q 'qwen_2.5_vl_7b_fp8_scaled'"
     check "ByT5 small glyphXL encoder" "curl -sf '${BASE}/object_info/DualCLIPLoader' | grep -q 'byt5_small_glyphxl_fp16'"

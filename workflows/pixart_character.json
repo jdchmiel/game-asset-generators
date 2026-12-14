@@ -159,7 +159,7 @@
     },
     "class_type": "PixelArtDetectorToImage",
     "_meta": {
-      "title": "🕹️PixelArt Detector (Image->)"
+      "title": "\ud83d\udd79\ufe0fPixelArt Detector (Image->)"
     }
   },
   "119": {
@@ -181,35 +181,35 @@
     },
     "class_type": "PixelArtDetectorSave",
     "_meta": {
-      "title": "🕹️PixelArt Detector (+Save)"
+      "title": "\ud83d\udd79\ufe0fPixelArt Detector (+Save)"
     }
   },
   "120": {
     "inputs": {
-      "palette": "NES",
-      "resize_w": 2,
-      "resize_h": 2,
-      "resize_type": 512,
-      "pixelize": 512,
-      "grid_pixelate_grid_scan_size": false,
-      "reduce_colors_before_palette_swap": 128,
-      "reduce_colors_method": true,
-      "reduce_colors_max_colors": 32,
-      "apply_pixeldetector_max_colors": "OpenCV.kmeans: only when reducing is enabled.\nRANDOM_CENTERS: Fast but doesn't guarantee same labels for the same image.\nPP_CENTERS: Slow but will yield optimum and consistent results for same input image.\nattempts: to run criteria_max_iterations so it gets the best labels. Increasing this value will slow down the runtime a lot, but improves the colors!\n",
-      "image_quantize_reduce_method": "RANDOM_CENTERS",
-      "opencv_settings": 10,
-      "opencv_kmeans_centers": 10,
-      "opencv_kmeans_attempts": "Clean up colors: Iterate and eliminate pixels while there was none left covering less than the 'cleanup_pixels_threshold' of the image.\nOptionally, enable the 'reduce colors' option, which runs before this cleanup. Good cleanup_threshold values: between .01 & .05",
-      "opencv_criteria_max_iterations": false,
-      "pycluster_kmeans_metrics": 0.02,
-      "cleanup": "none",
-      "cleanup_colors": false,
-      "cleanup_pixels_threshold": 0.02,
-      "dither": "none",
       "images": [
         "128",
         0
       ],
+      "palette": "NES",
+      "resize_w": 512,
+      "resize_h": 512,
+      "resize_type": "contain",
+      "pixelize": "Image.quantize",
+      "grid_pixelate_grid_scan_size": 2,
+      "reduce_colors_before_palette_swap": false,
+      "reduce_colors_method": "Image.quantize",
+      "reduce_colors_max_colors": 32,
+      "apply_pixeldetector_max_colors": true,
+      "image_quantize_reduce_method": "MEDIANCUT",
+      "opencv_settings": "OpenCV.kmeans: only when reducing is enabled.\nRANDOM_CENTERS: Fast but doesn't guarantee same labels for the same image.\nPP_CENTERS: Slow but will yield optimum and consistent results for same input image.\nattempts: to run criteria_max_iterations so it gets the best labels. Increasing this value will slow down the runtime a lot, but improves the colors!\n",
+      "opencv_kmeans_centers": "RANDOM_CENTERS",
+      "opencv_kmeans_attempts": 10,
+      "opencv_criteria_max_iterations": 10,
+      "pycluster_kmeans_metrics": "EUCLIDEAN_SQUARE",
+      "cleanup": "Clean up colors: Iterate and eliminate pixels while there was none left covering less than the 'cleanup_pixels_threshold' of the image.\nOptionally, enable the 'reduce colors' option, which runs before this cleanup. Good cleanup_threshold values: between .01 & .05",
+      "cleanup_colors": false,
+      "cleanup_pixels_threshold": 0.02,
+      "dither": "none",
       "paletteList": [
         "128",
         1
@@ -217,7 +217,7 @@
     },
     "class_type": "PixelArtDetectorConverter",
     "_meta": {
-      "title": "🎨PixelArt Palette Converter"
+      "title": "\ud83c\udfa8PixelArt Palette Converter"
     }
   },
   "126": {
@@ -257,7 +257,7 @@
     },
     "class_type": "PixelArtPaletteGenerator",
     "_meta": {
-      "title": "🎨PixelArt Palette Generator"
+      "title": "\ud83c\udfa8PixelArt Palette Generator"
     }
   }
 }
