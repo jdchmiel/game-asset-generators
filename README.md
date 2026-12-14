@@ -59,6 +59,10 @@ The forward binds `127.0.0.1` only, so nothing else on the local network can use
 proxy. Override the host or port with `COMFYUI_SSH_HOST`, `COMFYUI_TUNNEL_PORT`, and
 `COMFYUI_REMOTE_PORT`.
 
+`start` is a child of the shell that ran it, so if the command that needs the tunnel runs in
+a different shell, prefer `run --` -- it opens the tunnel, sets `COMFYUI_ADDRESS`, runs the
+command, and closes the tunnel again.
+
 ### Setting up a new ComfyUI server
 
 **Docker** (recommended -- this is how the `7700x` server is set up):

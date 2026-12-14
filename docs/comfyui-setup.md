@@ -476,8 +476,13 @@ one command (useful in CI, where you do not want a lingering ssh):
 ./scripts/comfyui_tunnel.sh run -- python scripts/validate_workflows.py
 ```
 
+`start` is a child of the shell that ran it, so anything that tears down that
+shell's process tree (a CI step, an agent session, a closed terminal) takes the
+tunnel with it. If the generation command runs in a different shell than the one
+that opened the tunnel, use `run --` so the command owns it.
+
 WebSocket clients are unaffected: the scripts open the WebSocket on the same
-`COMFYUI_ADDRESS`, and a loopforward carries it like any other traffic.
+`COMFYUI_ADDRESS`, and a loopback forward carries it like any other traffic.
 
 ### ComfyUI startup flags
 
