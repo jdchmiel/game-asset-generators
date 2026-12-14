@@ -144,9 +144,9 @@ python generate_asset.py "test texture" -w texture_tile
 
 See [docs/comfyui-setup.md](docs/comfyui-setup.md) for a ready-to-use systemd service file.
 
-If you used Docker, skip the systemd service: the container is started with `--rm`, so
-`docker restart comfyui` is all you need after a reboot (or add a tiny systemd unit that
-runs `docker start comfyui` on boot if you want it fully automatic).
+If you used Docker, skip the systemd service: the container runs with
+`--restart unless-stopped`, so it comes back after a reboot on its own, and
+`docker restart comfyui` is all you need otherwise.
 
 ## Usage
 

@@ -11,9 +11,13 @@
 #   ./run_comfyui.sh            # start detached
 #   ./run_comfyui.sh --build    # rebuild the image first
 #   ./run_comfyui.sh --fg       # run attached to this terminal (Ctrl-C stops it)
+#   ./run_comfyui.sh --status   # is it up? what did it die with?
 #   PORT=8189 ./run_comfyui.sh  # different host port
 #
 # Logs:  docker logs -f comfyui      Stop: docker stop comfyui
+#
+# The container is persistent (no --rm) and restarts with the daemon, so a
+# crash leaves the container -- and its logs -- behind for inspection.
 #
 # ComfyUI ships no authentication. Only the LAN may reach this port:
 #   sudo ufw allow from 192.168.1.0/24 to any port 8188 proto tcp
@@ -30,10 +34,25 @@ for arg in "$@"; do
   case "$arg" in
     --build) BUILD=1 ;;
     --fg|-it) FOREGROUND=1 ;;
-    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+    --status)
+      docker ps --filter "name=^${NAME}$" --format "{{.Status}}"
+      docker inspect "$NAME" --format 'exit={{.State.ExitCode}} oom={{.State.OOMKilled}} finished={{.State.FinishedAt}}' 2>/dev/null
+      exit 0 ;;
+    -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
     *) echo "unknown argument: $arg (try --help)" >&2; exit 1 ;;
   esac
 done
+
+# A leftover container (e.g. one that crashed) would block the new `docker run`
+# by name. Report it instead of silently failing.
+if docker ps -a --format '{{.Names}}' | grep -qx "$NAME"; then
+  if docker ps --format '{{.Names}}' | grep -qx "$NAME"; then
+    echo "container '$NAME' is already running" >&2
+    exit 1
+  fi
+  echo "removing stale stopped container '$NAME' (logs are gone with it -- copy them first if needed)" >&2
+  docker rm "$NAME" >/dev/null
+fi
 
 if [[ $BUILD -eq 1 ]]; then
   here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -55,10 +74,12 @@ done
 # (Set it for downloads too -- see docs/comfyui-setup.md.)
 RUN_ARGS=(
   --gpus all
-  --rm
   --name "$NAME"
+  --restart unless-stopped
   -p "${PORT}:8188"
-  -v "${DATA}/models:/models"
+  # Models are read-only: ComfyUI never needs to write there, and a rogue
+  # auto-download must not be able to shadow the curated host layout.
+  -v "${DATA}/models:/models:ro"
   -v "${DATA}/input:/input"
   -v "${DATA}/output:/output"
   -v "${DATA}/user:/user"

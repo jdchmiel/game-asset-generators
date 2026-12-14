@@ -50,6 +50,7 @@ mkdir -p /AI/models/comfyui/{models,input,output,user}
 |------------|--------|
 | `--build` | Build the image first, then run |
 | `--fg` | Run in the foreground with a TTY (Ctrl-C to stop) |
+| `--status` | Print whether the container is up, and its exit code if it died |
 | `IMAGE=` | Image tag (default `comfyui:local`) |
 | `DATA=` | Host data directory (default `/AI/models/comfyui`) |
 | `PORT=` | Host port (default `8188`) |
@@ -58,12 +59,22 @@ mkdir -p /AI/models/comfyui/{models,input,output,user}
 `/AI/models/comfyui/models/` as ordinary files you can list, `rsync`, and reuse from other
 projects. Deleting the container deletes nothing. The four mounts are:
 
-| Host | Container | Contents |
-|------|-----------|----------|
-| `/AI/models/comfyui/models` | `/models` | All model weights |
-| `/AI/models/comfyui/input` | `/input` | Images uploaded to ComfyUI |
-| `/AI/models/comfyui/output` | `/output` | Generated images and videos |
-| `/AI/models/comfyui/user` | `/user` | ComfyUI UI state, saved workflows, Manager DB |
+| Host | Container | Mode | Contents |
+|------|-----------|------|----------|
+| `/AI/models/comfyui/models` | `/models` | read-only | All model weights |
+| `/AI/models/comfyui/input` | `/input` | read-write | Images uploaded to ComfyUI |
+| `/AI/models/comfyui/output` | `/output` | read-write | Generated images and videos |
+| `/AI/models/comfyui/user` | `/user` | read-write | ComfyUI UI state, saved workflows, Manager DB |
+
+`/models` is mounted read-only on purpose: ComfyUI never needs to write there, and it means a
+runtime auto-download can never silently shadow or duplicate a file in the curated host layout.
+If a workflow asks for a model that isn't present, it fails loudly and you add the file
+yourself (see [Downloading without the HuggingFace cache](#downloading-without-the-huggingface-cache)).
+
+The container is persistent (`--restart unless-stopped`, no `--rm`). ComfyUI can segfault
+mid-generation on a 10GB card -- with `--rm` the container vanishes along with the log that
+explains why. A stopped container is reported by `./run_comfyui.sh --status`, and
+`./run_comfyui.sh` removes a stale stopped one before starting a new container.
 
 The image pins ComfyUI at a release tag (`ARG COMFYUI_REF=v0.43.0`) and installs the custom
 nodes listed in [section 2](#2-install-custom-nodes) at build time, so a rebuild is the
@@ -131,7 +142,7 @@ git clone https://github.com/Comfy-Org/ComfyUI-Manager.git
 
 ### 2b. comfyui_controlnet_aux (pose estimation)
 
-Required by the `controlnet_animation` workflow. Provides `DWPose_Preprocessor` (and
+Required by the `controlnet_animation` workflow. Provides `DWPreprocessor` (and
 `AnimalPose_Preprocessor`) for extracting pose skeletons from images.
 
 ```bash
@@ -175,7 +186,7 @@ Note the default branch is `master`, not `main`.
 
 ### 2e. ComfyUI-GGUF (quantized HunyuanVideo)
 
-Required by the `hunyuanvideo_i2v` workflow. Provides `UNetLoaderGGUF`, which reads the
+Required by the `hunyuanvideo_i2v` workflow. Provides `UnetLoaderGGUF`, which reads the
 quantized `.gguf` diffusion model.
 
 ```bash
@@ -472,8 +483,8 @@ curl http://192.168.1.151:8188/object_info/VAELoader | python3 -m json.tool | gr
 ### 6c. Check custom nodes loaded
 
 ```bash
-for node in DWPose_Preprocessor SeamlessTile PixelArtDetectorConverter \
-            UNetLoaderGGUF HunyuanVideo15ImageToVideo ControlNetApply; do
+for node in DWPreprocessor SeamlessTile PixelArtDetectorConverter \
+            UnetLoaderGGUF HunyuanVideo15ImageToVideo ControlNetApply; do
   printf '%-32s ' "$node"
   curl -sf -o /dev/null -w '%{http_code}\n' \
        "http://192.168.1.151:8188/object_info/$node" || echo "MISSING"
@@ -483,8 +494,9 @@ done
 Every line should print `200`. A `000`/`MISSING` means that custom node pack failed to
 import -- check the ComfyUI startup log for the import error.
 
-`DWPose_Preprocessor` (not `DWPreprocessor`) is the class `comfyui_controlnet_aux`
-registers. `HunyuanVideo15ImageToVideo` is a built-in node that only exists in recent
+`DWPreprocessor` is the class `comfyui_controlnet_aux` registers -- note the Python class
+is named `DWPose_Preprocessor`, but ComfyUI keys nodes by the `NODE_CLASS_MAPPINGS` key,
+so `DWPose_Preprocessor` is *not* a valid `class_type`. `HunyuanVideo15ImageToVideo` is a built-in node that only exists in recent
 ComfyUI releases -- if it is missing, your ComfyUI checkout/image is older than the
 `COMFYUI_REF` pin in [docker/comfyui/Dockerfile](../docker/comfyui/Dockerfile)
 (`docker build --build-arg COMFYUI_REF=<newer-tag>` or `git fetch && git checkout <tag>`
@@ -515,9 +527,10 @@ Each command should complete without errors and produce PNG files in the output 
 ## 7. Running ComfyUI as a Service (optional)
 
 **Skip this section if you used the [Docker quick start](#quick-start-docker).** The
-container is started with `--rm`, so `docker restart comfyui` (or re-running
-`./run_comfyui.sh`) is all the service management you need; a systemd unit that
-launches the host venv would compete with the container for port 8188.
+container runs with `--restart unless-stopped`, so it comes back on its own after a reboot
+or a Docker daemon restart; `docker restart comfyui` (or re-running `./run_comfyui.sh`) is
+all the service management you need. A systemd unit that launches the host venv would
+compete with the container for port 8188.
 
 Create a systemd service to keep ComfyUI running across reboots:
 
@@ -557,7 +570,7 @@ Replace `user` with the actual username on the remote server.
 | Custom node not found | Restart ComfyUI after cloning the node directory |
 | Model not listed | Check the filename matches exactly what the workflow expects, including case and extension |
 | Connection refused | Verify `--listen 0.0.0.0` is set and port 8188 is open in the firewall |
-| `DWPose_Preprocessor` fails | Ensure `comfyui_controlnet_aux` is installed and its `requirements.txt` installed cleanly. On a manual install, check that this did not replace the CUDA build of torch with a CPU wheel (`pip show torch` should report a `+cu12x` version) |
+| `DWPreprocessor` fails | Ensure `comfyui_controlnet_aux` is installed and its `requirements.txt` installed cleanly. On a manual install, check that this did not replace the CUDA build of torch with a CPU wheel (`pip show torch` should report a `+cu12x` version) |
 | SDXL generation extremely slow | Use `--force-fp16`, consider reducing resolution to 768x768 in the workflow |
 | HunyuanVideo model not found | The GGUF must be in `models/diffusion_models/` (the `unet` alias also works) and `ComfyUI-GGUF` must be installed and ComfyUI restarted. `HunyuanVideo15ImageToVideo` missing at all means the ComfyUI checkout is older than the `COMFYUI_REF` pin -- see [6c. Check custom nodes loaded](#6c-check-custom-nodes-loaded) |
 | HunyuanVideo OOM | Use the Q4_K_M quantization of the 480p distilled model. Reduce `length` on the `HunyuanVideo15ImageToVideo` node (49 -> 25 -> 13). Generate at 848x480, not 720p/1080p. Never queue with SD workflows |
