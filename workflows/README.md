@@ -98,8 +98,9 @@ seam on one axis.
 | `xy` | `enable` | 3D surfaces, sampled in both directions |
 
 `--surface` is a preset for 3D materials: it selects the `texture_3d` workflow,
-the `texture_3d` template, and `--tiling xy`. An explicit `-w`, `--template`, or
-`--tiling` overrides the corresponding part of the preset.
+the `texture_3d` template, `--tiling xy`, and `--pbr`. An explicit `-w`,
+`--template`, `--tiling`, or `--no-pbr` overrides the corresponding part of the
+preset.
 
 Because a tiled texture is full-bleed by construction, `generate_asset()` skips
 `crop_to_subject()` when any tiling node is enabled — cropping would move the
@@ -118,7 +119,11 @@ a busy texture differs a lot everywhere, so a raw edge number means nothing:
    must be no worse than the `p90` of the image's own adjacent-line jumps, with
    a `1.5 x p50` floor so a very uniform texture does not fail on a seam that
    is still visually flat. This is the objective form of "looks continuous in a
-   tiled field": in a real tile the seam is just another internal jump.
+   tiled field": in a real tile the seam is just another internal jump. The
+   test is skipped (reported as `flat`) when that floor is below
+   `--min-baseline` (default 8/255), because on a near-flat image the ratio
+   divides by almost nothing and reports a large number for an invisible seam.
+   Derived normal maps are the usual case: they hover near `(128,128,255)`.
 2. **Edge vs interior baseline.** `edge/baseline <= 0.75`, where baseline is
    the mean difference between interior lines half an image apart.
 
@@ -167,6 +172,24 @@ warning is logged.
 `--alpha` is force-disabled when a tiling node is enabled: a tiled texture is
 full-bleed, and transparent pixels in a wall surface would show whatever is
 behind it.
+
+## PBR map sets
+
+Like alpha, PBR maps need nothing in `_meta` — `generate_asset.py --pbr` derives
+normal, height, roughness and AO from the downloaded albedo, so every workflow
+can produce a map set. `--surface` turns them on by default.
+
+Two things about a graph still change the maps you get:
+
+- **Tiling nodes decide whether the maps wrap.** `derive_pbr_maps()` uses
+  periodic derivatives when a tiling node is enabled and edge-replicated ones
+  otherwise, matching `apply_tiling()`. A workflow with no tiling node produces
+  maps with a visible seam, which is correct for a decal and wrong for terrain.
+- **The albedo is the only input.** There is no depth or normal *node* in any
+  workflow, deliberately: the server's `MiDaS`/`DepthAnything`/`DSINE`
+  preprocessors fetch ONNX models into the Hugging Face cache on first use, and
+  this deployment keeps that cache empty. See the "PBR map sets" section of
+  [../README.md](../README.md) for the conventions and the reasoning.
 
 ## Animation workflows
 

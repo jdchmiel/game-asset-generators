@@ -61,11 +61,13 @@ python generate_animation.py "test" --generate-base --actions idle  # Animation 
 ./scripts/validate_workflows.py      # Check every workflow against the server's node list
 ./scripts/check_tiling.py outputs/   # Measure whether textures really wrap on both axes
 uv run scripts/check_alpha.py outputs/   # Key a known sprite and measure the residual halo
+python generate_asset.py "test" --surface --pbr   # PBR map set smoke test
+uv run scripts/check_pbr.py          # Gate the derived PBR maps (needs the project env)
 ```
 
 No test suite yet. Manual smoke tests against the ComfyUI server are the quality gate.
-`check_alpha.py` imports `generate_asset`, so it needs the project env (`uv run` or
-`.venv/bin/python`); the other two scripts only need numpy/PIL.
+`check_alpha.py` and `check_pbr.py` import `generate_asset`, so they need the project env
+(`uv run` or `.venv/bin/python`); the other two scripts only need numpy/PIL.
 
 ## Architecture Overview
 
@@ -112,6 +114,7 @@ No test suite yet. Manual smoke tests against the ComfyUI server are the quality
 | `scripts/validate_workflows.py` | Check workflow node names/inputs against the live server |
 | `scripts/check_tiling.py` | Measure per-axis seam quality of generated textures |
 | `scripts/check_alpha.py` | Key a synthetic sprite and measure the halo a game engine would draw |
+| `scripts/check_pbr.py` | Gate the derived PBR maps: normal sign convention, wrapping, determinism |
 | `docs/comfyui-setup.md` | Server installation guide |
 | `docs/godot-integration.md` | Godot 4.x import guide |
 
@@ -124,4 +127,5 @@ No test suite yet. Manual smoke tests against the ComfyUI server are the quality
 - **Pose library** defines actions as arrays of skeleton poses with FPS metadata
 - **Tiling is per-axis** -- `SeamlessTile`/`MakeCircularVAE` take `enable` (both axes), `x_only`, `y_only`, `disable`. `--tiling` rewrites every tiling node so the pair agrees. Tiled output skips `crop_to_subject()`, which would shift the wrapped edge off the border
 - **Alpha is derived, never blurred** -- `--alpha` grades edge pixels by colour distance from the background and then unpremultiplies against it. Blurring a binary mask invents a coverage value, which leaves the old background as a halo. The background threshold is capped at half the subject's own measured contrast, so a low-contrast sprite is refused rather than eaten. `crop_to_subject()`/`resize_image()` preserve an existing alpha instead of flattening it
+- **PBR maps are derived locally, never by a depth node** -- `--pbr` builds normal/height/roughness/AO from the albedo in `derive_pbr_maps()`. ComfyUI's depth estimators (MiDaS, DepthAnything, DSINE) fetch ONNX models into the Hugging Face cache on first use, which this deployment keeps empty, and estimated depth cannot repeat on a tile border. Normals are tangent-space with **+Y up** (OpenGL/Godot green-up): `N = (-dh/dx, +dh/drow, 1)`, encoded `N*0.5+0.5`. Maps are derived from the **opaque** albedo even when `--alpha` is on, or the key edge becomes a hard ring in the normal map. `--surface` implies `--pbr` unless `--no-pbr` is passed
 - **All tracking via beads** -- `bd ready`, `bd create`, `bd close`

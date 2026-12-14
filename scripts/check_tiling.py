@@ -30,9 +30,15 @@ gate a batch.
 Measure the _original output, not the small presets: nearest-neighbour
 downsampling averages blocks of pixels, so opposite edge blocks simply become
 different content and a cleanly tiling source can still fail at 16x16.
+
+The ratio test is skipped (printed as "flat") on an axis whose interior
+baseline is below --min-baseline, because dividing by a near-zero baseline
+reports a large ratio for a seam that is not visible. Derived normal maps are
+the common case: they hover near (128,128,255) everywhere.
 """
 
 import argparse
+import math
 import os
 import sys
 
@@ -76,7 +82,8 @@ def baseline_diff(arr, axis, strip):
     return float(edge), float(base)
 
 
-def measure(path, strip=2, seam_p=90.0, seam_med=1.5, max_ratio=0.75):
+def measure(path, strip=2, seam_p=90.0, seam_med=1.5, max_ratio=0.75,
+            min_baseline=8.0):
     """Measure both axes of one image. Returns a dict, or None if unreadable."""
     try:
         img = Image.open(path)
@@ -101,11 +108,23 @@ def measure(path, strip=2, seam_p=90.0, seam_med=1.5, max_ratio=0.75):
         # is still visually flat.
         limit = max(p90, seam_med * p50)
         edge, base = baseline_diff(arr, axis, strip)
-        ratio = edge / base if base else float("inf")
+        # The ratio compares the seam against how much the texture varies at all.
+        # When it barely varies the divisor approaches zero and the ratio stops
+        # meaning anything: a derived normal map sits near (128,128,255) so its
+        # baseline is ~6/255, and a 0.02/255 seam -- invisible, and already
+        # passed by the seam test -- divides to 0.84. Below the floor the ratio
+        # is skipped and the seam test alone decides.
+        if base >= min_baseline:
+            ratio = edge / base
+            ratio_ok = ratio <= max_ratio
+        else:
+            ratio = float("nan")
+            ratio_ok = True
         out[f"{name}_seam"] = seam
         out[f"{name}_limit"] = limit
+        out[f"{name}_baseline"] = base
         out[f"{name}_ratio"] = ratio
-        out[f"{name}_ok"] = seam <= limit and ratio <= max_ratio
+        out[f"{name}_ok"] = seam <= limit and ratio_ok
     out["ok"] = out["x_ok"] and out["y_ok"]
     return out
 
@@ -151,7 +170,8 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "An axis passes when its wrap seam is no worse than the texture's own\n"
-            "internal detail AND its edge/baseline ratio is <= --max-ratio.\n"
+            "internal detail AND its edge/baseline ratio is <= --max-ratio\n"
+            "(the ratio is skipped on axes too flat to measure).\n"
             "Measure _original outputs, not the downsampled presets.\n"
         ),
     )
@@ -165,6 +185,9 @@ def main():
     parser.add_argument("--seam-percentile", type=float, default=90.0, metavar="P",
                         help="Internal-jump percentile the seam must not exceed "
                              "(default: %(default)s)")
+    parser.add_argument("--min-baseline", type=float, default=8.0, metavar="N",
+                        help="Skip the ratio test on axes whose interior "
+                             "baseline is below N/255 (default: %(default)s)")
     parser.add_argument("--preview", metavar="DIR",
                         help="Also write a tiled preview of each image into DIR")
     parser.add_argument("--reps", type=int, default=4, metavar="N",
@@ -184,7 +207,8 @@ def main():
     width = max(len(f) for f in files)
     results = []
     for f in files:
-        r = measure(f, args.strip, args.seam_percentile, max_ratio=args.max_ratio)
+        r = measure(f, args.strip, args.seam_percentile,
+                    max_ratio=args.max_ratio, min_baseline=args.min_baseline)
         if r is None:
             continue
         results.append(r)
@@ -195,11 +219,15 @@ def main():
                                        f"{base}_{args.reps}x{args.reps}.png"),
                           args.reps)
         if not args.quiet:
-            print(f"{r['path']:<{width}}  "
-                  f"x: seam {r['x_seam']:5.1f}/<= {r['x_limit']:5.1f} "
-                  f"ratio {r['x_ratio']:4.2f} {'OK ' if r['x_ok'] else 'BAD'}  |  "
-                  f"y: seam {r['y_seam']:5.1f}/<= {r['y_limit']:5.1f} "
-                  f"ratio {r['y_ratio']:4.2f} {'OK ' if r['y_ok'] else 'BAD'}")
+            def cell(a):
+                # "flat" marks an axis too uniform for the ratio to be
+                # meaningful, so the seam number alone decided it.
+                ratio = r[f"{a}_ratio"]
+                text = "flat" if math.isnan(ratio) else f"{ratio:4.2f}"
+                return (f"{a}: seam {r[f'{a}_seam']:5.1f}/<= "
+                        f"{r[f'{a}_limit']:5.1f} ratio {text} "
+                        f"{'OK ' if r[f'{a}_ok'] else 'BAD'}")
+            print(f"{r['path']:<{width}}  {cell('x')}  |  {cell('y')}")
 
     if not results:
         print("No measurable images.")

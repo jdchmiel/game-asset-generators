@@ -102,6 +102,11 @@ TILING_MODES = {
 # must agree or the model wraps on one axis and the VAE on the other.
 TILING_NODE_TYPES = ("SeamlessTile", "MakeCircularVAE")
 
+# Suffixes for a derived 3D material set, in the order the game loads them.
+# "_rough" rather than "_roughness" to match the convention the consumer
+# (cave-crawler's texture loader) expects: wall_albedo / wall_normal / wall_rough.
+PBR_MAP_SUFFIXES = ("albedo", "normal", "rough", "height", "ao")
+
 # Diffusion models have no alpha channel, so a sprite is always rendered on a
 # flat background with a baked shadow. --alpha keys that background out, but
 # keying only works if the background is actually flat and the shadow is not
@@ -623,6 +628,169 @@ def extract_alpha(image_bytes, tolerance=30, band=3):
     return buf.getvalue()
 
 
+def _wrap_filter(src, radius, op):
+    """Run a cv2 filter on `src` as if it wrapped on both axes.
+
+    cv2 rejects BORDER_WRAP for filters and morphology, so the image is padded
+    by its own edges and the padding is cropped off afterwards. This matters
+    because a 3D surface is sampled across the seam: a filter that used the
+    default edge behaviour would darken or brighten the border row and the map
+    would show a visible line where the tile repeats.
+
+    Args:
+        src: float32 array (H, W).
+        radius: Padding to add on each side. Must be >= the filter's reach.
+        op: Callable applied to the padded array.
+    """
+    import numpy as np
+
+    if radius <= 0:
+        return op(src)
+    padded = np.pad(src, radius, mode="wrap")
+    return op(padded)[radius:src.shape[0] + radius, radius:src.shape[1] + radius]
+
+
+def derive_pbr_maps(image_bytes, strength=1.0, roughness_range=(0.55, 0.95),
+                    tiling=True):
+    """Derive a normal / roughness / height / AO map set from one albedo.
+
+    Everything except the albedo is computed locally with numpy and cv2 rather
+    than by asking ComfyUI for it. The depth-estimation nodes the server does
+    ship (MiDaS, DepthAnything, DSINE) each download a model into the Hugging
+    Face cache on first use, which is the layout this deployment deliberately
+    avoids, and an estimated depth map is not what a tiled surface material
+    needs anyway: it varies smoothly over the whole image, so it cannot repeat
+    on the tile borders and it invents large-scale bumps on a deliberately flat
+    albedo. Deriving the maps from the albedo's own detail is deterministic,
+    costs no VRAM, and can be re-run when the bump strength changes.
+
+    The maps are all on the same pixel grid as the albedo and are themselves
+    tileable when the albedo is, because every filter here wraps.
+
+    Convention: tangent-space normals, +X right, +Y up (OpenGL/Godot, so Godot
+    wants green-up), +Z out of the surface. Blue-dominant, RGB = N*0.5 + 0.5.
+
+    Args:
+        image_bytes: The albedo PNG/JPEG bytes.
+        strength: Bump amplitude multiplier. 1.0 is neutral; raise it for a
+            chunkier surface, lower it for a subtle one.
+        roughness_range: (min, max) roughness the derived map is stretched to.
+            Real materials are never perfectly smooth or perfectly matte, and
+            engines look wrong at either extreme.
+        tiling: Wrap on both axes. False uses ordinary edge behaviour, which is
+            correct for a non-repeating sprite.
+
+    Returns:
+        Dict mapping suffix -> PNG bytes for "albedo", "height", "normal",
+        "roughness", "ao". Albedo is passed through unchanged so the set can be
+        written from one place with one naming convention.
+    """
+    import cv2
+    import numpy as np
+
+    img = Image.open(io.BytesIO(image_bytes))
+    if img.mode != "RGB":
+        img = img.convert("RGB")
+    rgb = np.asarray(img, dtype=np.float32)
+    h, w = rgb.shape[:2]
+
+    def filt(src, radius, op):
+        """Filter `src`, wrapping across the edges when the source tiles."""
+        return _wrap_filter(src, radius, op) if tiling else op(src)
+
+    # --- height -----------------------------------------------------------
+    # Luminance is the only depth signal a flat albedo actually contains. The
+    # percentile stretch matters: a material painted in a narrow value range
+    # would otherwise produce an almost flat normal map, so the 2nd/98th
+    # percentiles define the range instead of the absolute min/max, which a
+    # single stray pixel would flatten to nothing.
+    lum = (0.2126 * rgb[..., 0] + 0.7152 * rgb[..., 1] + 0.0722 * rgb[..., 2]) / 255.0
+    lo, hi = np.percentile(lum, [2.0, 98.0])
+    if hi - lo < 1e-3:
+        log.warning("PBR: albedo is flat (%.3f..%.3f), derived maps will be neutral",
+                    lo, hi)
+        height = np.full_like(lum, 0.5)
+    else:
+        height = np.clip((lum - lo) / (hi - lo), 0.0, 1.0)
+
+    # --- normal -----------------------------------------------------------
+    # Central difference via np.roll rather than cv2.Sobel: Sobel refuses
+    # BORDER_WRAP, and roll is exactly periodic, so the gradient is continuous
+    # across the seam instead of being clamped at the border.
+    gx = (np.roll(height, -1, axis=1) - np.roll(height, 1, axis=1)) / 2.0
+    gy = (np.roll(height, -1, axis=0) - np.roll(height, 1, axis=0)) / 2.0
+    if not tiling:
+        # np.roll would compare the two opposite edges of a non-repeating
+        # image, so replace just those rows and columns with their neighbours.
+        gx[:, 0] = gx[:, 1]
+        gx[:, -1] = gx[:, -2]
+        gy[0, :] = gy[1, :]
+        gy[-1, :] = gy[-2, :]
+
+    # N = (-dh/dx, +dh/drow, 1) normalised. Row index grows downward, so the
+    # y term keeps a plus sign: a surface that gets lower as it goes up faces
+    # up. See the convention note above.
+    nx = -gx * strength
+    ny = gy * strength
+    nz = np.ones_like(nx)
+    inv = 1.0 / np.sqrt(nx * nx + ny * ny + nz * nz)
+    normal = np.dstack([nx * inv, ny * inv, nz * inv])
+    normal_u8 = np.clip(np.rint((normal * 0.5 + 0.5) * 255.0), 0, 255).astype(np.uint8)
+
+    # --- ambient occlusion ------------------------------------------------
+    # Occlusion is "how much this point sits below the local maximum", which is
+    # what a cavity map measures. A dilation over a wrapped neighbourhood gives
+    # the local ceiling; the gap between it and the height is the cavity. The
+    # radius scales with the image so the same material reads the same at any
+    # resolution.
+    ao_radius = max(2, int(round(min(h, w) * 0.03)))
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * ao_radius + 1,) * 2)
+    ceiling = filt(height, ao_radius, lambda a: cv2.dilate(a, kernel))
+    cavity = np.clip(ceiling - height, 0.0, 1.0)
+    span = float(np.percentile(cavity, 99.0)) or 1.0
+    ao = np.clip(1.0 - cavity / span, 0.0, 1.0)
+
+    # --- roughness --------------------------------------------------------
+    # Two effects, both real in the materials this targets: fine surface grain
+    # scatters light (rougher), and cavities collect grime (rougher). So
+    # roughness follows local detail energy and cavity, and the result is
+    # stretched into roughness_range rather than using the raw 0..1.
+    det_sigma = max(1.0, min(h, w) * 0.012)
+    local_mean = filt(height, int(3 * det_sigma) + 1,
+                      lambda a: cv2.GaussianBlur(a, (0, 0), det_sigma))
+    detail = np.abs(height - local_mean)
+    detail = detail / (float(np.percentile(detail, 99.0)) or 1.0)
+    cavity_term = cavity / span
+    raw = np.clip(0.6 * detail + 0.4 * cavity_term, 0.0, 1.0)
+    lo_r, hi_r = roughness_range
+    roughness = lo_r + (hi_r - lo_r) * raw
+
+    def gray_bytes(arr):
+        buf = io.BytesIO()
+        Image.fromarray(np.clip(np.rint(arr * 255.0), 0, 255).astype(np.uint8),
+                        "L").save(buf, format="PNG")
+        return buf.getvalue()
+
+    log.info("PBR: derived %dx%d maps from the albedo (strength %.2f, ao radius %d, "
+             "%s edges)", w, h, strength, ao_radius, "wrapping" if tiling else "reflect")
+    return {
+        # Passed through untouched: the albedo is the one map the model made,
+        # and re-encoding it here would only risk shifting its palette.
+        "albedo": image_bytes,
+        "height": gray_bytes(height),
+        "normal": _rgb_png(normal_u8),
+        "rough": gray_bytes(roughness),
+        "ao": gray_bytes(ao),
+    }
+
+
+def _rgb_png(arr_u8):
+    """Encode an (H, W, 3) uint8 array as PNG bytes."""
+    buf = io.BytesIO()
+    Image.fromarray(arr_u8, "RGB").save(buf, format="PNG")
+    return buf.getvalue()
+
+
 def resize_image(image_bytes, target_width, target_height, palette_colors=256):
     """Resize and quantize image_bytes for crisp pixel-art output.
 
@@ -684,7 +852,7 @@ def resize_image(image_bytes, target_width, target_height, palette_colors=256):
 def generate_asset(prompt, output_dir=None, seed=None,
                      palette_colors=32, workflow_name=DEFAULT_WORKFLOW,
                      tiling=None, template_name=None, alpha=False,
-                     alpha_tolerance=30):
+                     alpha_tolerance=30, pbr=False, pbr_strength=1.0):
     """Generate a sprite via ComfyUI, save original + multiple resized versions.
 
     Args:
@@ -702,6 +870,9 @@ def generate_asset(prompt, output_dir=None, seed=None,
             cannot separate a shadow that is painted onto the silhouette.
         alpha_tolerance: Per-channel distance from the corner colour still
             treated as background when alpha is set.
+        pbr: Also derive a 3D material map set (albedo, normal, roughness,
+            height, ao) from the albedo and write it at the generation size.
+        pbr_strength: Bump amplitude multiplier for the derived normal map.
 
     Returns:
         List of paths to all saved image files.
@@ -820,9 +991,32 @@ def generate_asset(prompt, output_dir=None, seed=None,
                 f.write(cropped_bytes)
             log.info("Saved cropped: %s (%d bytes)", cropped_path, len(cropped_bytes))
 
+        # Derive the 3D material set. The maps are written at the generation
+        # size only, and always from the opaque albedo: keyed RGBA would be
+        # read as height 0 across the transparent border, turning the key edge
+        # into a hard ring in the normal map.
+        paths_map = []
+        if pbr:
+            if alpha and not preserves_seam:
+                # cropped_bytes was keyed, so crop the opaque image again.
+                albedo_bytes = crop_to_subject(image_bytes)
+            else:
+                albedo_bytes = cropped_bytes
+            maps = derive_pbr_maps(albedo_bytes, strength=pbr_strength,
+                                   tiling=preserves_seam)
+            for suffix in PBR_MAP_SUFFIXES:
+                map_name = f"{ts}_{safe_prompt}_{suffix}.png"
+                map_path = os.path.join(output_dir, map_name)
+                with open(map_path, "wb") as f:
+                    f.write(maps[suffix])
+                log.info("Saved %s map: %s (%d bytes)", suffix, map_path,
+                         len(maps[suffix]))
+                paths_map.append(map_path)
+
         # Generate all standard pixel-art sizes from the cropped image (the
         # uncropped original when the texture is tiled)
         paths = [original_path]
+        paths.extend(paths_map)
         if alpha and work_bytes is not image_bytes:
             paths.append(alpha_path)
         if not preserves_seam:
@@ -896,6 +1090,17 @@ def main():
                         help="How close to the corner colour counts as background "
                              "for --alpha (default: %(default)d/255). Raise it if "
                              "a fringe survives, lower it if the subject is eaten.")
+    parser.add_argument("--pbr", action=argparse.BooleanOptionalAction, default=None,
+                        help="Derive a 3D material map set from the albedo and "
+                             "write *_albedo/_normal/_rough/_height/_ao.png at "
+                             "the generation size. Implied by --surface; use "
+                             "--no-pbr to turn it off. Done locally (no extra "
+                             "generation, no VRAM), so the maps can be re-derived "
+                             "later with a different --pbr-strength.")
+    parser.add_argument("--pbr-strength", type=float, default=1.0, metavar="N",
+                        help="Bump amplitude for the derived normal map "
+                             "(default: %(default).1f). Raise for a chunkier "
+                             "surface, lower for a subtle one.")
     parser.add_argument("-v", "--verbose", action="store_true",
                         help="Enable debug logging")
     args = parser.parse_args()
@@ -905,11 +1110,15 @@ def main():
 
     template = args.template
     tiling = args.tiling
+    pbr = args.pbr
     # --surface is a preset: it fills in anything the user did not name
-    # explicitly, and an explicit --template/--tiling/-w always wins.
+    # explicitly, and an explicit --template/--tiling/-w/--pbr always wins.
     if args.surface:
         template = template or "texture_3d"
         tiling = tiling or "xy"
+        # A 3D surface is the whole point of the preset, so it gets the maps.
+        pbr = True if pbr is None else pbr
+    pbr = bool(pbr)
     workflow_name = args.workflow or (
         "texture_3d" if args.surface and "texture_3d" in available else DEFAULT_WORKFLOW)
 
@@ -917,7 +1126,8 @@ def main():
         paths = generate_asset(args.prompt, args.output_dir, args.seed,
                                palette_colors=args.palette, workflow_name=workflow_name,
                                tiling=tiling, template_name=template,
-                               alpha=args.alpha, alpha_tolerance=args.alpha_tolerance)
+                               alpha=args.alpha, alpha_tolerance=args.alpha_tolerance,
+                               pbr=pbr, pbr_strength=args.pbr_strength)
         print(f"\nOK: Generated {len(paths)} files:")
         for p in paths:
             print(f"  {p}")
