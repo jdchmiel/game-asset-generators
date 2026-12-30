@@ -105,7 +105,70 @@ PROMPT_TEMPLATES = {
         "no vignette, no baked lighting, uniform across the whole image, "
         "tileable in both axes, game material texture"
     ),
+    # For feeding a 3D mesh generator, and for alpha billboards. The opposite of
+    # every template above on purpose: no "(pixel art:1.3)" weight, no
+    # "16-bit platformer style", no "transparent background" (diffusion cannot
+    # emit alpha -- that phrase only ever asked for a flat backdrop, which
+    # --alpha then keys out properly).
+    #
+    # Two clauses below look fussy and are actually the difference between a
+    # usable and an unusable mesh input. "ONE single isolated character" is here
+    # because SDXL, given a square canvas and the word "ninja", painted two of
+    # them side by side plus a pair of loose shields -- and a mesh generator
+    # reconstructs all of it as one object, so a duplicate subject is not a
+    # cosmetic problem but a ruined mesh. "nothing else in frame" is the same
+    # failure in its other form, and --alpha cannot rescue either: it keys by
+    # colour distance, so a detached object painted in the hero's own leather
+    # stays opaque forever.
+    #
+    # The camera and framing clauses are load-bearing, not decoration. A mesh
+    # generator can only reconstruct what the render shows, so "full body" and
+    # "feet visible" are hard requirements: a crop at the shins produces a legless
+    # mesh, and the negative prompt's "cropped, out of frame" only pushes, it
+    # cannot force. The neutral A-pose matters for the same reason -- an
+    # arms-on-hips or mid-swing pose fuses limbs into the torso and the
+    # auto-rigger cannot find the arms. And nothing may be blurred: --alpha keys
+    # by colour distance from the corner, so a depth-of-field backdrop becomes a
+    # halo.
+    "photoreal": (
+        "{user_prompt}, "
+        "ONE single isolated character, only one person in frame, solo, centered, "
+        "full body, head to toe, entire figure visible, both feet visible, "
+        "standing neutral A-pose, arms slightly away from the body, "
+        "photorealistic, realistic human anatomy, detailed face, "
+        "natural skin with pores and wrinkles, realistic eyes, "
+        "intricate costume detail, worn weathered materials, "
+        "even soft lighting from all sides, flat even illumination, "
+        "everything in focus, no depth of field, no motion blur, "
+        "nothing else in frame, no additional props, no floating objects, "
+        "no detached equipment, sharp silhouette"
+    ),
 }
+
+# --views: camera clauses appended to the prompt, one generation per clause, so
+# one character can be rendered from the angles an image-to-3D model wants.
+#
+# HONEST LIMITATION: plain txt2img does not preserve identity across renders.
+# Keeping the seed fixed and changing only the camera clause keeps the *costume
+# and palette* roughly similar but drifts the face and proportions, because the
+# sampler has no memory of the other views. So a --views set is good enough to
+# give a single-view mesh generator a better silhouette, and good enough for
+# reference sheets, but it is NOT a true multiview set. For views that really
+# agree, render one front view and drive generate_video.py --template turntable
+# from it: the video model continues from the base image, so consecutive frames
+# stay in character. See docs/character-pipeline.md.
+VIEW_CLAUSES = {
+    "front": "front view, facing the camera directly",
+    "back": "viewed from behind, back facing the camera",
+    "left": "side view from the left, full profile facing screen left",
+    "right": "side view from the right, full profile facing screen right",
+    "three_quarter_left": "three-quarter view, turned slightly to the left",
+    "three_quarter_right": "three-quarter view, turned slightly to the right",
+}
+
+# What --views auto means: the four quarter-turn angles a mesh generator can
+# actually use, in a fixed order so a run is reproducible.
+VIEW_AUTO_ORDER = ("front", "left", "back", "right")
 
 # --tiling values accepted by the CLI, mapped to the enum the SeamlessTile and
 # MakeCircularVAE nodes actually take (verified against the live server's
@@ -182,13 +245,68 @@ ALPHA_PROMPT_SUFFIX = (
     "subject fully separated from the background"
 )
 
+# The backdrop a keyed subject needs depends on what the subject is made of, so
+# --alpha asks for one of these instead of always the pale one.
+#
+# Pale is right for pixel art: a bright neutral surround flatters a sprite and a
+# 32-colours-after keying has a large gap to work with.
+#
+# Chroma is right for a photoreal render, and a measured failure is why. Asked
+# for a "plain seamless studio backdrop", SDXL painted an actual studio -- an
+# arched cyclorama with a vignette and mottled red/teal artefacts at the border.
+# Corner-colour keying then removed the pale arch interior and happily left that
+# mottled border opaque, because red is nothing like grey. A green screen is not
+# a nicety: it is the one backdrop with a strong enough training prior that the
+# model paints it genuinely flat, and flatness is the only thing corner-colour
+# keying can tolerate.
 # Appended to the workflow's negative prompt under --alpha. A baked shadow is
 # the main source of halos: it is a gray ramp that touches the silhouette, so a
-# matte cannot separate it from the subject.
+# matte cannot separate it from the subject. Defined before ALPHA_BG_PROMPTS
+# because that table refers to it.
 ALPHA_NEGATIVE_SUFFIX = (
     ", drop shadow, cast shadow, ground shadow, contact shadow, reflection, "
     "shadow under subject, gradient background, textured background, vignette"
 )
+
+ALPHA_BG_NEGATIVE = (
+    ", drop shadow, cast shadow, ground shadow, contact shadow, reflection, "
+    "shadow under subject, gradient background, textured background, mottled "
+    "background, studio backdrop, cyclorama, arch, doorway, room, wall, floor, "
+    "horizon, vignetted corners, lens flare, chromatic aberration, film grain, "
+    "colour cast on subject, green rim light, pink rim light"
+)
+
+ALPHA_BG_PROMPTS = {
+    # Each entry is a (positive suffix, negative suffix) pair -- apply_alpha_prompts
+    # unpacks exactly two, so an entry must be a real tuple.
+    "pale": (ALPHA_PROMPT_SUFFIX, ALPHA_NEGATIVE_SUFFIX),
+    "green": (
+        ", flat solid uniform chroma green screen background, pure saturated "
+        "green, perfectly even colour with no gradient and no texture, no floor, "
+        "no wall, no horizon, no vignette, isolated single subject, subject "
+        "fully separated from the background, no drop shadow, no cast shadow, "
+        "no ground shadow, no reflection, no green light bouncing onto the "
+        "subject",
+        ALPHA_BG_NEGATIVE,
+    ),
+    "magenta": (
+        ", flat solid uniform chroma magenta background, pure saturated pink "
+        "magenta, perfectly even colour with no gradient and no texture, no "
+        "floor, no wall, no horizon, no vignette, isolated single subject, "
+        "subject fully separated from the background, no drop shadow, no cast "
+        "shadow, no ground shadow, no reflection, no magenta light bouncing "
+        "onto the subject",
+        ALPHA_BG_NEGATIVE,
+    ),
+}
+
+# Corner-colour keying measures distance from the sampled background colour. A
+# chroma plate needs a wider band than a pale one: the screen is saturated, and
+# the pixels near the subject are the ones the screen's own colour has spilled
+# onto, so a 30/255 band strands a coloured rim. Resolved only when the caller
+# did not name a tolerance.
+ALPHA_TOLERANCE_PALETTE = 30
+ALPHA_TOLERANCE_CHROMA = 90
 
 # Default width (in pixels) of the edge band --alpha grades to intermediate
 # values. The band is what makes a clean matte on a soft diffusion edge: on
@@ -288,7 +406,7 @@ def apply_size(workflow, meta, gen_w, gen_h):
     return (latent_node if latent_node in workflow else None), resized
 
 
-def output_stem(timestamp, safe_prompt, variant=0):
+def output_stem(timestamp, safe_prompt, variant=0, view=None):
     """Base filename for one variant's outputs.
 
     A --count batch runs inside a single second, so the timestamp alone is not
@@ -298,6 +416,11 @@ def output_stem(timestamp, safe_prompt, variant=0):
     stem = f"{timestamp}_{safe_prompt}"
     if variant:
         stem += f"_{variant:02d}"
+    if view:
+        # Named rather than numbered: a mesh generator is handed specific
+        # angles, so "..._ninja_back.png" is a usable contract and
+        # "..._ninja_0003.png" is not.
+        stem += f"_{view}"
     return stem
 
 
@@ -336,6 +459,25 @@ def list_workflows():
                   if f.endswith(".json") and not f.startswith("_"))
 
 
+def workflow_summary(name):
+    """One-line description for listings, without validating the workflow.
+
+    Deliberately not load_workflow(): a listing has to render even when a file in
+    workflows/ belongs to a different CLI. character_3d.json is an image-to-mesh
+    graph with no prompt_node at all, and validating it from here made
+    `generate_asset.py --help` raise ValueError before printing anything.
+    """
+    path = os.path.join(WORKFLOWS_DIR, f"{name}.json")
+    try:
+        with open(path) as f:
+            meta = json.load(f).get("_meta", {})
+    except (OSError, ValueError) as e:
+        return f"(unreadable: {e})"
+    if meta.get("mode") == "mesh":
+        return "(image to 3D mesh: run generate_model.py, this CLI cannot use it)"
+    return meta.get("description", "")
+
+
 def load_workflow(name):
     """Load a workflow by name, return (workflow_dict, meta_dict).
 
@@ -354,6 +496,12 @@ def load_workflow(name):
     meta = data.pop("_meta", {})
     for key in ("name", "prompt_node", "seed_node"):
         if key not in meta:
+            if meta.get("mode") == "mesh":
+                raise ValueError(
+                    f"Workflow '{name}' is an image-to-3D mesh graph (mode=mesh) "
+                    f"and has no prompt node by design: it is driven by an input "
+                    f"image, so run it with generate_model.py instead."
+                )
             raise ValueError(
                 f"Workflow '{name}' is missing '{key}' in _meta. "
                 f"Is this a valid workflow file?"
@@ -429,20 +577,25 @@ def find_negative_prompt_node(workflow):
     return None
 
 
-def apply_alpha_prompts(workflow, prompt_node):
+def apply_alpha_prompts(workflow, prompt_node, bg="pale"):
     """Rewrite prompts so the background is keyable and the shadow is absent.
+
+    ``bg`` picks which backdrop --alpha is asking for, which has to match what
+    the keying step will later assume; see ALPHA_BG_PROMPTS for why a photoreal
+    render needs a chroma plate and a pixel-art sprite does not.
 
     Returns the negative node id that was changed, or None.
     """
+    pos_suffix, neg_suffix = ALPHA_BG_PROMPTS[bg]
     node = workflow[prompt_node]
-    node["inputs"]["text"] = node["inputs"].get("text", "") + ALPHA_PROMPT_SUFFIX
+    node["inputs"]["text"] = node["inputs"].get("text", "") + pos_suffix
 
     neg_id = find_negative_prompt_node(workflow)
     if neg_id:
         neg = workflow[neg_id]
-        neg["inputs"]["text"] = neg["inputs"].get("text", "") + ALPHA_NEGATIVE_SUFFIX
-        log.info("Alpha: reinforced flat background / no shadow in prompts "
-                 "(nodes %s, %s)", prompt_node, neg_id)
+        neg["inputs"]["text"] = neg["inputs"].get("text", "") + neg_suffix
+        log.info("Alpha: reinforced %s background / no shadow in prompts "
+                 "(nodes %s, %s)", bg, prompt_node, neg_id)
     else:
         log.warning("Alpha: no CLIPTextEncode negative node found; only the "
                     "positive prompt was reinforced")
@@ -750,6 +903,30 @@ def extract_alpha(image_bytes, tolerance=30, band=ALPHA_EDGE_BAND):
             return None
         full = subject_level(bg_mask)
 
+    # A matte is only ever as good as the plate's flatness, so measure the
+    # background's own spread before trusting a threshold. If the border varies
+    # by a large fraction of the keying band, no threshold can separate subject
+    # from backdrop, because their colour ranges overlap -- the graded band then
+    # turns the backdrop's mottling into semi-transparent noise rather than
+    # background, which is worse than an opaque rectangle because it looks fine
+    # in a viewer and wrong in an engine.
+    #
+    # SDXL base does exactly this: it paints a mottled grey field however hard
+    # the prompt asks for a flat chroma screen, so this is a checkpoint limit,
+    # not something prompting or tuning here can fix.
+    ring = np.zeros((h, w), dtype=bool)
+    ring[:strip, :] = True
+    ring[-strip:, :] = True
+    ring[:, :strip] = True
+    ring[:, -strip:] = True
+    spread = float(np.percentile(diff[ring], 95))
+    if spread > 0.5 * max(effective, 1.0):
+        log.warning(
+            "Alpha: background is not flat (border varies by %.0f/255 at p95 "
+            "against a %.0f threshold), so the matte will carry the backdrop's "
+            "own mottling as semi-transparent noise. Ask for a chroma-capable "
+            "checkpoint rather than tuning this threshold.", spread, effective)
+
     # Graded matte. Pixels within `band` of the keyed region get an alpha
     # proportional to how far their colour has moved away from the background,
     # scaled by how far a solid part of the subject typically sits from it. The
@@ -990,16 +1167,23 @@ def _rgb_png(arr_u8):
     return buf.getvalue()
 
 
-def resolve_palette(palette_colors, material=False):
+def resolve_palette(palette_colors, material=False, workflow_default=None):
     """Pick the output palette when the caller did not name one.
 
     Pixel art keeps the historic 32 colours; a 3D material gets a generous
     palette because median-cut banding is what made the cave-crawler albedos
     unreadable. An explicit value always wins, including 0 for "do not
     quantize at all".
+
+    A workflow can carry its own default via _meta.palette_default, which sits
+    between the two: an explicit -p still beats it, because the caller who
+    names a number means it, but a photoreal character render has to be able to
+    say "this subject is continuous tone" without every caller repeating -p 0.
     """
     if palette_colors is not None:
         return palette_colors
+    if workflow_default is not None:
+        return workflow_default
     return MATERIAL_PALETTE if material else PIXEL_ART_PALETTE
 
 
@@ -1165,10 +1349,11 @@ def resize_image(image_bytes, target_width, target_height,
 
 def generate_asset(prompt, output_dir=None, seed=None,
                      palette_colors=None, workflow_name=DEFAULT_WORKFLOW,
-                     tiling=None, template_name=None, alpha=False,
+                     tiling=None, template_name=None, alpha=None,
                      alpha_tolerance=30, alpha_band=ALPHA_EDGE_BAND,
                      pbr=False, pbr_strength=1.0, pbr_material="generic",
-                     size=None, count=1):
+                     size=None, count=1, views=None, extra_presets=None,
+                     no_presets=False, alpha_bg=None):
     """Generate one or more sprites via ComfyUI, saving the requested variants.
 
     Args:
@@ -1217,25 +1402,48 @@ def generate_asset(prompt, output_dir=None, seed=None,
     load_workflow(workflow_name)
     gen_size = parse_size(size) if size else None
 
+    if views == "auto":
+        view_list = list(VIEW_AUTO_ORDER)
+    elif views:
+        view_list = list(views)
+    else:
+        view_list = [None]
+    unknown = [v for v in view_list if v and v not in VIEW_CLAUSES]
+    if unknown:
+        raise ValueError(
+            f"unknown view(s) {', '.join(map(str, unknown))}. Available: "
+            f"{', '.join(sorted(VIEW_CLAUSES))}, or 'auto'")
+
+    preset_sizes = [parse_size(s) for s in (extra_presets or [])]
+
     paths = []
-    for i in range(count):
-        # A fixed seed means a reproducible batch: variant i uses seed + i.
-        # Without one, every variant draws its own random seed anyway.
-        variant_seed = None if seed is None else (seed + i) % (2 ** 32)
-        paths.extend(_generate_one(
-            prompt, output_dir, variant_seed,
-            palette_colors=palette_colors, workflow_name=workflow_name,
-            tiling=tiling, template_name=template_name, alpha=alpha,
-            alpha_tolerance=alpha_tolerance, alpha_band=alpha_band,
-            pbr=pbr, pbr_strength=pbr_strength, pbr_material=pbr_material,
-            gen_size=gen_size, variant=(i + 1 if count > 1 else 0),
-        ))
+    for view in view_list:
+        for i in range(count):
+            # A fixed seed means a reproducible batch: variant i uses seed + i.
+            # The seed advances per *variant*, not per view -- every view of one
+            # variant deliberately shares a seed, because sharing it is the only
+            # thing that keeps the costume and palette recognisably the same
+            # person across the camera change. See VIEW_CLAUSES for what that
+            # does and does not buy.
+            variant_seed = None if seed is None else (seed + i) % (2 ** 32)
+            paths.extend(_generate_one(
+                prompt, output_dir, variant_seed,
+                palette_colors=palette_colors, workflow_name=workflow_name,
+                tiling=tiling, template_name=template_name, alpha=alpha,
+                alpha_tolerance=alpha_tolerance, alpha_band=alpha_band,
+                pbr=pbr, pbr_strength=pbr_strength, pbr_material=pbr_material,
+                gen_size=gen_size, variant=(i + 1 if count > 1 else 0),
+                view=view, extra_presets=preset_sizes, no_presets=no_presets,
+                alpha_bg=alpha_bg,
+            ))
     return paths
 
 
 def _generate_one(prompt, output_dir, seed, *, palette_colors, workflow_name,
                   tiling, template_name, alpha, alpha_tolerance, alpha_band,
-                  pbr, pbr_strength, pbr_material, gen_size=None, variant=0):
+                  pbr, pbr_strength, pbr_material, gen_size=None, variant=0,
+                  view=None, extra_presets=None, no_presets=False,
+                  alpha_bg=None):
     """Run one generation and write its outputs. See generate_asset()."""
     # Load workflow with metadata
     workflow, meta = load_workflow(workflow_name)
@@ -1249,9 +1457,19 @@ def _generate_one(prompt, output_dir, seed, *, palette_colors, workflow_name,
     # differently. Derived maps come from the full-resolution albedo and are
     # unaffected; this only governs the preset sizes written below.
     material = template_name == "texture_3d" or pbr
-    palette = resolve_palette(palette_colors, material=material)
-    if material:
-        log.info("Material mode: palette %s, smooth resample",
+    palette = resolve_palette(palette_colors, material=material,
+                              workflow_default=meta.get("palette_default"))
+    # Continuous tone: nothing may be quantised and nothing may be resampled
+    # with NEAREST. A material needs that because a photographic surface bands
+    # and aliases; a character render needs it for a sharper reason -- median-cut
+    # to 32 colours deletes the skin shading that makes a face read as a face,
+    # and NEAREST from a 1216px render to a 128px preset samples one pixel in
+    # ninety, which shatters an eye.
+    continuous = palette == 0 or template_name == "photoreal"
+    smooth = material or continuous
+    if material or continuous:
+        log.info("%s mode: palette %s, smooth resample",
+                 "Material" if material else "Continuous-tone",
                  "off" if palette == 0 else palette)
 
     # Generation size: an explicit --size, otherwise the workflow's preferred
@@ -1259,7 +1477,17 @@ def _generate_one(prompt, output_dir, seed, *, palette_colors, workflow_name,
     if gen_size:
         gen_w, gen_h = gen_size
     else:
-        gen_w = gen_h = preferred_min
+        # The workflow's own baked latent wins when it names a size. A model
+        # trained on fixed aspect buckets does not care what one "preferred
+        # minimum" implies: SDXL learns specific buckets, so 832x1216 is a real
+        # portrait composition and a 1216x1216 square is not -- and the square
+        # is what silently produced two ninjas standing side by side. Only fall
+        # back to the square preferred_min when the workflow stays silent.
+        default_res = meta.get("default_resolution")
+        if default_res:
+            gen_w, gen_h = default_res
+        else:
+            gen_w = gen_h = preferred_min
     latent_node, resized_nodes = apply_size(workflow, meta, gen_w, gen_h)
     log.info("Generating at %dx%d%s", gen_w, gen_h,
              f" (resize nodes: {', '.join(resized_nodes)})" if resized_nodes else "")
@@ -1284,15 +1512,31 @@ def _generate_one(prompt, output_dir, seed, *, palette_colors, workflow_name,
     # Build prompt from template
     template = PROMPT_TEMPLATES.get(template_name, PROMPT_TEMPLATES["texture"])
     full_prompt = template.format(user_prompt=prompt)
+    if view:
+        full_prompt = f"{full_prompt}, {VIEW_CLAUSES[view]}"
     workflow[prompt_node]["inputs"]["text"] = full_prompt
     log.info("Positive prompt: %r", full_prompt)
 
+    # None means the caller said nothing either way, so the workflow decides:
+    # a character render is unusable without a matte, and a workflow that knows
+    # that can say so once instead of every caller repeating --alpha.
+    if alpha is None:
+        alpha = bool(meta.get("alpha_default", False))
     if alpha and preserves_seam:
         log.warning("Alpha: ignored, because a tiled texture must be opaque — "
                     "transparent pixels would show whatever is behind the surface")
         alpha = False
     if alpha:
-        apply_alpha_prompts(workflow, prompt_node)
+        if alpha_bg is None:
+            alpha_bg = meta.get("alpha_bg_default", "pale")
+        if alpha_bg not in ALPHA_BG_PROMPTS:
+            raise ValueError(f"unknown alpha background {alpha_bg!r}, expected "
+                             f"one of {', '.join(sorted(ALPHA_BG_PROMPTS))}")
+        if alpha_tolerance is None:
+            alpha_tolerance = (ALPHA_TOLERANCE_CHROMA
+                               if alpha_bg != "pale"
+                               else ALPHA_TOLERANCE_PALETTE)
+        apply_alpha_prompts(workflow, prompt_node, bg=alpha_bg)
 
     # Set seed (supports both 'seed' and 'noise_seed' for KSamplerAdvanced)
     sampler = workflow.get(seed_node, {})
@@ -1327,7 +1571,7 @@ def _generate_one(prompt, output_dir, seed, *, palette_colors, workflow_name,
         # paying for another generation.
         ts = time.strftime("%Y%m%d_%H%M%S")
         safe_prompt = prompt.replace(" ", "_").replace(",", "_")[:50]
-        stem = output_stem(ts, safe_prompt, variant)
+        stem = output_stem(ts, safe_prompt, variant, view)
         original_name = f"{stem}_original.png"
         original_path = os.path.join(output_dir, original_name)
         with open(original_path, "wb") as f:
@@ -1397,13 +1641,22 @@ def _generate_one(prompt, output_dir, seed, *, palette_colors, workflow_name,
             paths.append(alpha_path)
         if not preserves_seam:
             paths.append(cropped_path)
+        # The historic 6 presets are square pixel-art cell sizes. A character
+        # render is neither: it is portrait, and it is an input to a mesh
+        # generator that wants the full-resolution texture. So a workflow can
+        # decline them (--meta skip_default_presets) and --no-presets declines
+        # them outright, leaving only the --preset-size sizes the caller asked
+        # for. Silently squashing a 832x1216 figure into 128x128 helps nobody.
+        skip_presets = no_presets or bool(meta.get("skip_default_presets", False))
+        preset_sizes = [] if skip_presets else list(RESOLUTION_PRESETS)
+        preset_sizes += list(extra_presets or [])
         skipped = []
         written_sizes = []
-        for w, h in RESOLUTION_PRESETS:
+        for w, h in preset_sizes:
             if material and min(w, h) < MATERIAL_MIN_PRESET:
                 skipped.append(f"{w}x{h}")
                 continue
-            resized = resize_image(cropped_bytes, w, h, palette, smooth=material)
+            resized = resize_image(cropped_bytes, w, h, palette, smooth=smooth)
             out_name = f"{stem}_{w}x{h}.png"
             out_path = os.path.join(output_dir, out_name)
             with open(out_path, "wb") as f:
@@ -1411,6 +1664,10 @@ def _generate_one(prompt, output_dir, seed, *, palette_colors, workflow_name,
             log.info("Saved %sx%s: %s (%d bytes)", w, h, out_path, len(resized))
             paths.append(out_path)
             written_sizes.append((w, h))
+        if skip_presets and extra_presets:
+            log.info("Skipping the default pixel-art presets; writing only the "
+                     "requested sizes: %s",
+                     ", ".join(f"{w}x{h}" for w, h in extra_presets))
         if skipped:
             log.info("Skipped presets %s: a 3D material below %dpx does not "
                      "wrap (measured on the cave-crawler rock set). Ship the "
@@ -1456,7 +1713,7 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             f"\nAvailable workflows ({DEFAULT_WORKFLOW} is default):\n"
-            + "".join(f"  {w:<20s} {load_workflow(w)[1].get('description', '')}\n"
+            + "".join(f"  {w:<20s} {workflow_summary(w)}\n"
                       for w in available)
         )
     )
@@ -1492,16 +1749,43 @@ def main():
                              "supplies lighting, so the output is a flat "
                              "non-directional albedo that wraps on both axes. An "
                              "explicit -w/--template/--tiling overrides that part.")
-    parser.add_argument("--alpha", action="store_true",
+    parser.add_argument("--alpha", action=argparse.BooleanOptionalAction,
+                        default=None,
                         help="Key out the background and write RGBA PNGs "
                              "(*_alpha.png and the size presets). Also asks the "
                              "model for a flat background with no baked shadow, "
                              "which is what makes a clean matte possible. "
-                             "Ignored for tiled textures, which must be opaque.")
-    parser.add_argument("--alpha-tolerance", type=int, default=30, metavar="N",
+                             "Ignored for tiled textures, which must be opaque. "
+                             "On by default for workflows that declare "
+                             "alpha_default (photoreal_character); use --no-alpha "
+                             "to force it off.")
+    parser.add_argument("--alpha-bg", choices=sorted(ALPHA_BG_PROMPTS),
+                        default=None, metavar="{pale,green,magenta}",
+                        help="Backdrop --alpha asks the model to paint. 'pale' "
+                             "(default) suits pixel art. 'green' or 'magenta' "
+                             "asks for a chroma screen, which a photoreal render "
+                             "needs: asked for a plain studio backdrop, the model "
+                             "paints an actual room and corner-colour keying "
+                             "leaves its vignette opaque. Workflows can pick a "
+                             "default via alpha_bg_default (photoreal_character "
+                             "uses green). Also raises the default tolerance, "
+                             "because a chroma rim needs the wider band.")
+    parser.add_argument("--alpha-tolerance", type=int, default=None, metavar="N",
                         help="How close to the corner colour counts as background "
-                             "for --alpha (default: %(default)d/255). Raise it if "
-                             "a fringe survives, lower it if the subject is eaten.")
+                             "for --alpha, out of 255. Omit it to use "
+                             f"{ALPHA_TOLERANCE_PALETTE} with the default pale "
+                             f"backdrop or {ALPHA_TOLERANCE_CHROMA} with a chroma "
+                             "screen (--alpha-bg green/magenta): a chroma screen "
+                             "is one flat saturated colour, so a wide tolerance "
+                             "only removes backdrop, while a pale backdrop fades "
+                             "into the subject's own highlights and a wide "
+                             "tolerance starts eating it. Raise it if a fringe "
+                             "survives, lower it if the subject is eaten. "
+                             "No default is printed here on purpose: the default "
+                             "is None, meaning 'pick per backdrop', and argparse "
+                             "runs help strings through %% formatting, so an int "
+                             "placeholder of a None raises TypeError and --help "
+                             "prints nothing at all.")
     parser.add_argument("--alpha-band", type=int, default=ALPHA_EDGE_BAND, metavar="N",
                         help="Width in pixels of the edge band --alpha grades to "
                              "semi-transparent values (default: %(default)d). "
@@ -1549,6 +1833,31 @@ def main():
                              "Each variant gets its own seed and its own set of "
                              "output files, so nothing is overwritten. With -s the "
                              "seeds are seed, seed+1, ... so a batch is reproducible.")
+    parser.add_argument("--views", metavar="LIST", default=None,
+                        help="Render the same subject from several angles, one "
+                             "generation per angle: comma-separated names from "
+                             f"{{{','.join(sorted(VIEW_CLAUSES))}}}, or 'auto' "
+                             f"({', '.join(VIEW_AUTO_ORDER)}). Files get a "
+                             "_front/_back/_left/_right suffix. Every view of "
+                             "one variant shares a seed, which is what keeps the "
+                             "costume similar between them -- but text-to-image "
+                             "has no memory between renders, so the face still "
+                             "drifts. For views that genuinely agree, render one "
+                             "front view and feed it to generate_video.py "
+                             "--template turntable. Use with "
+                             "-w photoreal_character to feed an image-to-3D model.")
+    parser.add_argument("--preset-size", metavar="WxH", action="append",
+                        default=None,
+                        help="Also write an extra output size, e.g. 512x768. "
+                             "Repeatable. The built-in presets are the six "
+                             "square pixel-art cell sizes (16x16 to 128x128), "
+                             "which squash a portrait render -- for a 3D "
+                             "character texture ask for the size you want, or "
+                             "use --no-presets to write only these.")
+    parser.add_argument("--no-presets", action="store_true",
+                        help="Do not write the built-in 16x16..128x128 presets. "
+                             "Implied by workflows that declare "
+                             "skip_default_presets (photoreal_character).")
     parser.add_argument("-v", "--verbose", action="store_true",
                         help="Enable debug logging")
     args = parser.parse_args()
@@ -1586,7 +1895,11 @@ def main():
                                alpha_band=args.alpha_band,
                                pbr=pbr, pbr_strength=args.pbr_strength,
                                pbr_material=args.pbr_material,
-                               size=args.size, count=args.count)
+                               size=args.size, count=args.count,
+                               views=args.views,
+                               extra_presets=args.preset_size,
+                               no_presets=args.no_presets,
+                               alpha_bg=args.alpha_bg)
         print(f"\nOK: Generated {len(paths)} files:")
         for p in paths:
             print(f"  {p}")
