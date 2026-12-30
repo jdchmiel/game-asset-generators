@@ -1,0 +1,151 @@
+{
+  "_meta": {
+    "name": "photoreal_character.json",
+    "description": "Continuous-tone humanoid character renders for 3D mesh generation (SDXL base, no pixel-art chain)",
+    "prompt_node": "6",
+    "seed_node": "3",
+    "latent_node": "5",
+    "prompt_template": "photoreal",
+    "preferred_min": 1216,
+    "default_resolution": [
+      832,
+      1216
+    ],
+    "palette_default": 0,
+    "alpha_default": true,
+    "alpha_bg_default": "pale",
+    "skip_default_presets": true,
+    "notes": "Deliberately NOT like the other three image workflows. Every one of those carries 'photorealistic' and '3D render' in its NEGATIVE prompt, forces '(pixel art:1.3)' in the PROMPT_TEMPLATES entry, and finishes with a PixelArtDetector NES-palette converter -- all three of which are exactly what must be absent to render a believable human being. So this graph has no LoraLoader, no PixelArtDetector* node, and one SaveImage. palette_default 0 means 'skip median-cut entirely': a 32-colour palette cannot carry skin shading. alpha_default true because a mesh generator needs a clean silhouette and the character pipeline has no other way to separate subject from backdrop. The 832x1216 latent is the SDXL 2:3 portrait bucket, which is what a full-body figure needs -- SDXL was not trained on arbitrary sizes, so keep --size inside the aspect bucket (832x1216, 896x1152, 768x1344) or the figure gets cropped. Keep 'plain solid pale background' in the template: --alpha keys only regions connected to the image edge, so a background the subject stands on but does not touch cannot be keyed.",
+    "alpha_note": "alpha_default true because a character render is useless without a matte, BUT sd_xl_base_1.0 cannot paint a keyable plate: measured p95 border spread 74/255 against a 26 threshold (seed 42, 2026-12-30), and it ignores chroma-green-screen prompting entirely. Keying therefore grades the backdrop mottling into semi-transparent noise. Needs a photoreal SDXL finetune (RealVisXL/Juggernaut, ~7GB) or a real trimap matte pass. Flat-ish grey is FINE as an image-to-3D source, which is the primary use."
+  },
+  "3": {
+    "inputs": {
+      "seed": 447939083900000,
+      "steps": 32,
+      "cfg": 6.5,
+      "sampler_name": "dpmpp_2m",
+      "scheduler": "karras",
+      "denoise": 1,
+      "model": [
+        "4",
+        0
+      ],
+      "positive": [
+        "6",
+        0
+      ],
+      "negative": [
+        "7",
+        0
+      ],
+      "latent_image": [
+        "5",
+        0
+      ]
+    },
+    "class_type": "KSampler",
+    "_meta": {
+      "title": "KSampler"
+    }
+  },
+  "4": {
+    "inputs": {
+      "ckpt_name": "SDXL/sd_xl_base_1.0.safetensors"
+    },
+    "class_type": "CheckpointLoaderSimple",
+    "_meta": {
+      "title": "Load Checkpoint"
+    }
+  },
+  "5": {
+    "inputs": {
+      "width": 832,
+      "height": 1216,
+      "batch_size": 1
+    },
+    "class_type": "EmptyLatentImage",
+    "_meta": {
+      "title": "Empty Latent Image"
+    }
+  },
+  "6": {
+    "inputs": {
+      "text": "placeholder",
+      "clip": [
+        "4",
+        1
+      ]
+    },
+    "class_type": "CLIPTextEncode",
+    "_meta": {
+      "title": "CLIP Text Encode (Positive Prompt)"
+    }
+  },
+  "7": {
+    "inputs": {
+      "text": "cartoon, anime, pixel art, video game sprite, 16-bit, illustration, painting, drawing, comic, lowres, bad anatomy, bad hands, extra arms, extra legs, extra fingers, fused fingers, missing fingers, too many fingers, malformed limbs, mutated, deformed, disfigured, cropped, out of frame, cut off, partial body, duplicate character, two people, crowd, busy background, landscape, furniture, text, watermark, signature, username, blurry, jpeg artifacts, oversaturated, fisheye, lens distortion",
+      "clip": [
+        "4",
+        1
+      ]
+    },
+    "class_type": "CLIPTextEncode",
+    "_meta": {
+      "title": "CLIP Text Encode (Negative Prompt)"
+    }
+  },
+  "8": {
+    "inputs": {
+      "samples": [
+        "3",
+        0
+      ],
+      "vae": [
+        "51",
+        0
+      ]
+    },
+    "class_type": "VAEDecode",
+    "_meta": {
+      "title": "VAE Decode"
+    }
+  },
+  "9": {
+    "inputs": {
+      "upscale_method": "lanczos",
+      "width": 832,
+      "height": 1216,
+      "crop": "disabled",
+      "image": [
+        "8",
+        0
+      ]
+    },
+    "class_type": "ImageScale",
+    "_meta": {
+      "title": "Image Scale"
+    }
+  },
+  "10": {
+    "inputs": {
+      "filename_prefix": "PhotorealCharacter",
+      "images": [
+        "9",
+        0
+      ]
+    },
+    "class_type": "SaveImage",
+    "_meta": {
+      "title": "Save Image"
+    }
+  },
+  "51": {
+    "inputs": {
+      "vae_name": "sdxl_vae_1.0.safetensors"
+    },
+    "class_type": "VAELoader",
+    "_meta": {
+      "title": "Load VAE (fixes the checkpoint's washed-out colours)"
+    }
+  }
+}

@@ -62,6 +62,54 @@ Workflows used by `generate_animation.py` have additional `_meta` fields:
 | `image_encode_node` | yes | - | Node ID of base image `LoadImage` |
 | `vae_node` | yes | - | Node ID of `VAELoader` |
 
+### Mesh workflow `_meta` fields
+
+Workflows run by `generate_model.py` (image → 3D mesh) carry a different set, and
+refuse to run anywhere else: the script rejects a workflow whose `mode` is not
+`"mesh"`, because a mesh graph has no prompt node to fill.
+
+| Field | Required | Default | Description |
+|-------|----------|---------|-------------|
+| `mode` | yes | - | `"mesh"` — marks as image-to-3D workflow |
+| `port` | no | - | Host port of the ComfyUI image that has these nodes. `generate_model.py` and `validate_workflows.py` keep the *host* from `COMFYUI_ADDRESS` and swap only the port, so the SSH tunnel keeps working. Same idea as `address`, which overrides both for a different machine. |
+| `image_node` | yes | - | Node ID of the `LoadImage` the source render is uploaded into |
+| `model_node` | yes | - | Node ID of the mesh-model loader |
+| `seed_node` | yes | - | Node ID whose `seed`/`steps`/`guidance_scale` the CLI patches |
+| `export_node` | yes | - | Node ID of the file-writing node; its `filename_prefix` is rewritten to a unique per-run value so the output name is predictable |
+| `output_format` | no | `glb` | File extension the export node writes |
+
+**The mask is the alpha channel of the uploaded render.** ComfyUI's `LoadImage`
+exposes the uploaded file's alpha as its *second* output, so wiring
+`["<image_node>", 1]` into a mesh node's `mask` input needs no extra node and no
+second upload. Polarity comes from the node's own code
+(`hy3dgen/shapegen/models/conditioner.py` does `image = image * mask`), so
+**1 = subject, 0 = background**.
+
+What the mask is good for, and what it is not: it stops the model conditioning on
+the backdrop's *appearance*. It does **not** stop the model reconstructing the
+backdrop as geometry. An A/B at the same seed found a backdrop artifact with the
+mask on *and* with `--no-mask`, just a different shape: measuring the share of
+surface area inside one tenth of the depth axis, the masked mesh reached 29% and
+laid 23% of its surface across the four side faces (a box), while the unmasked
+mesh reached 59% in one depth slice and 0.2% on the side faces (a single sheet).
+Expect one or the other and plan to delete it: `generate_model.py`'s mesh gate
+measures both (`shell` in the sidecar: `worst_tenth`, `area_at_min`,
+`area_at_max`) because a bounding box cannot -- a sheet often sits *inside* the
+box, behind a sword tip that claims the extreme vertex.
+
+`generate_model.py` still always builds that alpha (by keying the flat background,
+or by reusing the render's own `--alpha` matte) -- see `prepare_mesh_input()`.
+
+Two things the API forces on mesh graphs, both learned from the live server
+rather than from docs:
+
+- The top-level `_meta` block must be popped before POSTing to `/prompt`.
+  ComfyUI treats every top-level key as a node and fails the whole queue with
+  `Node 'ID #_meta' has no class_type`.
+- `Hy3DGenerateMesh` outputs `HY3DLATENT`, not a mesh. The octree latent must go
+  through `Hy3DVAEDecode` (fed the loader's *second* output) before anything
+  that accepts `TRIMESH`.
+
 ## Adding a new workflow
 
 1. In ComfyUI web UI, set up your workflow with the desired model and nodes
@@ -86,6 +134,8 @@ Workflows used by `generate_animation.py` have additional `_meta` fields:
 | `pixart_character` | SDXL + pixel-art LoRA | Pixel art characters and enemies |
 | `controlnet_animation` | DreamShaper 8 (SD1.5) + ControlNet OpenPose | img2img animation frames with pose control |
 | `hunyuanvideo_i2v` | HunyuanVideo 1.5 (GGUF Q4) | Image-to-video animation via diffusion |
+| `photoreal_character` | SDXL base | Non-pixel-art character renders: billboards and image-to-3D input |
+| `character_3d` | Hunyuan3D-2 shape DiT (needs `comfyui:3d`) | One character render in, GLB mesh out |
 
 ## Tiling axes
 

@@ -107,7 +107,11 @@ def validate_workflow(path: Path, obj: dict) -> tuple[int, int]:
             if not isinstance(spec, list) or not spec:
                 continue
             allowed = spec[0]
-            if isinstance(allowed, list) and all(isinstance(a, str) for a in allowed):
+            # An EMPTY list is not an enum with no legal values, it is a dynamic
+            # combo that ComfyUI fills at runtime from a model folder (Hy3DModelLoader's
+            # `model`, for one). Validating against the empty snapshot would call
+            # every real filename invalid, so only a non-empty list is an enum.
+            if isinstance(allowed, list) and allowed and all(isinstance(a, str) for a in allowed):
                 if val not in allowed:
                     print(f"  node {node_id} ({ctype}): {key}={val!r} not in {allowed}")
                     problems += 1
@@ -145,6 +149,33 @@ def validate_workflow(path: Path, obj: dict) -> tuple[int, int]:
     return problems, placeholders
 
 
+def workflow_address(path: Path, default_addr: str) -> str | None:
+    """The server a workflow's nodes must exist on, from its `_meta`.
+
+    Not every workflow runs on one server: the image-to-3D graph needs the
+    comfyui:3d image, and its nodes are simply absent from the main server.
+    Validating that file against the wrong server would report every Hy3D node
+    as an unknown class_type -- a false alarm that trains everyone to ignore
+    this script. A workflow that names no server belongs to the default one.
+
+    `_meta.port` is preferred over `_meta.address` because it keeps the *host*
+    from COMFYUI_ADDRESS: off the home LAN that host is localhost through
+    scripts/comfyui_tunnel.sh, and a baked-in 192.168.1.151 is unroutable there.
+    `_meta.address` stays available for a genuinely different machine.
+    """
+    try:
+        meta = json.loads(path.read_text()).get("_meta")
+    except (OSError, ValueError):
+        return None
+    if not isinstance(meta, dict):
+        return None
+    if meta.get("address"):
+        return str(meta["address"])
+    if meta.get("port"):
+        return f"{default_addr.rsplit(':', 1)[0]}:{meta['port']}"
+    return None
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--address", help="ComfyUI host:port (default $COMFYUI_ADDRESS or 192.168.1.151:8188)")
@@ -154,12 +185,44 @@ def main() -> int:
 
     import os
 
-    obj = load_object_info(args.address or os.environ.get("COMFYUI_ADDRESS"), args.object_info)
-    print(f"Server exposes {len(obj)} node classes")
+    default_addr = args.address or os.environ.get("COMFYUI_ADDRESS") or "192.168.1.151:8188"
+    try:
+        obj = load_object_info(default_addr, args.object_info)
+    except OSError as e:
+        # The default server being down is not fatal: this repo runs two GPU
+        # containers that cannot both be up (10 GB VRAM), so validating the mesh
+        # workflow routinely means the image server at :8188 is stopped. Report it
+        # and keep going -- every workflow that needs this address is counted as a
+        # problem below, so the exit code still says "not validated".
+        obj = None
+        print(f"UNREACHABLE: default server {default_addr} ({e}) -- workflows that "
+              f"use it cannot be validated")
+    else:
+        print(f"Server exposes {len(obj)} node classes")
 
+    cache: dict[str, dict | None] = {default_addr: obj}
     total = 0
     for path in sorted(args.workflows_dir.glob("*.json")):
-        total += validate_workflow(path, obj)[0]
+        addr = workflow_address(path, default_addr)
+        if args.object_info and addr and addr != default_addr:
+            # A dump describes exactly one server, so a second server's nodes
+            # cannot be checked from it. Say so loudly rather than passing.
+            print(f"\n=== {path.name} ===\n  SKIPPED: needs server {addr}, "
+                  f"--object-info describes only {default_addr}")
+            total += 1
+            continue
+        if addr and addr not in cache:
+            try:
+                cache[addr] = load_object_info(addr, None)
+                print(f"  (that server exposes {len(cache[addr])} node classes)")
+            except OSError as e:
+                print(f"  UNREACHABLE: {addr} ({e}) -- cannot validate {path.name}")
+                cache[addr] = None
+        target = cache.get(addr) if addr else obj
+        if target is None:
+            total += 1
+            continue
+        total += validate_workflow(path, target)[0]
 
     print(f"\nTotal problems: {total}")
     return 1 if total else 0

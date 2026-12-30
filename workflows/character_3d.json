@@ -1,0 +1,95 @@
+{
+  "_meta": {
+    "name": "character_3d",
+    "description": "Image-to-3D: one render of a character in -> GLB mesh out (Hunyuan3D-2 shape DiT). Input is a photoreal_character render.",
+    "mode": "mesh",
+    "port": 8189,
+    "image_node": "1",
+    "model_node": "2",
+    "seed_node": "3",
+    "export_node": "5",
+    "output_format": "glb",
+    "graph_shape": "Hy3DGenerateMesh returns HY3DLATENT, not a mesh: the shape comes back as latent octree voxels and node 6 (Hy3DVAEDecode) turns them into TRIMESH using the SECOND output of the loader (['2',1], the HY3DVAE). Wiring node 4 straight to node 3 fails the queue with 'received_type(HY3DLATENT) mismatch input_type(TRIMESH)', so no step here is optional. octree_resolution on node 6 is both the detail knob and the main VRAM knob; num_chunks is deliberately below the node's 8000 default because on a 10 GB card this decode is what OOMs, not the diffusion.",
+    "server": "Runs ONLY on the comfyui:3d image (see docker/comfyui-3d/Dockerfile): the Hy3D* nodes are not in comfyui:local, and 10 GB of VRAM will not hold this DiT and a diffusion checkpoint at once, so docker stop comfyui first. 'port' above is the host port, and scripts/validate_workflows.py uses it to validate this file against the right server. Node names and input names below came from the live server's /object_info, not from docs.",
+    "texturing": "Deliberately shape-only. Hunyuan's own texture pass needs the custom_rasterizer CUDA extension, whose bundled wheels are Windows-only, so texturing happens afterwards by projecting the source render onto the mesh in Blender.",
+    "masking": "Node 3 takes an optional MASK and node 1 is a LoadImage, whose SECOND output (['1',1]) is the uploaded file's alpha channel exposed as MASK -- so one RGBA upload feeds both image and mask, no second node. Verified polarity from the node's own code, not from docs: hy3dgen/shapegen/models/conditioner.py does `image = image * mask`, so 1 = subject and 0 = background. This is not cosmetic: unmasked, the model reconstructs the entire photograph and the flat grey backdrop arrives as a solid slab behind the character, fused to the body so no floater-removal pass can drop it (measured 2026-12-30, seed 42). generate_model.py writes that alpha by keying the flat background, or reuses the render's own alpha when --alpha was used.",
+    "naming": "generate_model.py rewrites node 5's filename_prefix to a unique per-run value, because the node's counter restarts per prefix and a unique prefix is what makes the exported filename predictable enough to download over HTTP."
+  },
+  "1": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": ""
+    },
+    "_meta": {
+      "title": "Character Render (uploaded by generate_model.py)"
+    }
+  },
+  "2": {
+    "class_type": "Hy3DModelLoader",
+    "inputs": {
+      "model": "hunyuan3d-dit-v2-0-fp16.safetensors",
+      "attention_mode": "sdpa"
+    },
+    "_meta": {
+      "title": "Load Hunyuan3D-2 Shape Model"
+    }
+  },
+  "3": {
+    "class_type": "Hy3DGenerateMesh",
+    "inputs": {
+      "pipeline": ["2", 0],
+      "image": ["1", 0],
+      "mask": ["1", 1],
+      "guidance_scale": 5.5,
+      "steps": 30,
+      "seed": 42,
+      "force_offload": true
+    },
+    "_meta": {
+      "title": "Generate Shape"
+    }
+  },
+  "6": {
+    "class_type": "Hy3DVAEDecode",
+    "inputs": {
+      "vae": ["2", 1],
+      "latents": ["3", 0],
+      "box_v": 1.01,
+      "octree_resolution": 384,
+      "num_chunks": 4000,
+      "mc_level": 0.0,
+      "mc_algo": "mc",
+      "enable_flash_vdm": true,
+      "force_offload": true
+    },
+    "_meta": {
+      "title": "Decode Latent To Mesh"
+    }
+  },
+  "4": {
+    "class_type": "Hy3DPostprocessMesh",
+    "inputs": {
+      "trimesh": ["6", 0],
+      "remove_floaters": true,
+      "remove_degenerate_faces": true,
+      "reduce_faces": true,
+      "max_facenum": 40000,
+      "smooth_normals": true
+    },
+    "_meta": {
+      "title": "Clean Up Mesh"
+    }
+  },
+  "5": {
+    "class_type": "Hy3DExportMesh",
+    "inputs": {
+      "trimesh": ["4", 0],
+      "filename_prefix": "3D/character",
+      "file_format": "glb",
+      "save_file": true
+    },
+    "_meta": {
+      "title": "Export GLB"
+    }
+  }
+}

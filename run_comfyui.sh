@@ -14,6 +14,14 @@
 #   ./run_comfyui.sh --status   # is it up? what did it die with?
 #   PORT=8189 ./run_comfyui.sh  # different host port
 #
+# One GPU container at a time is enforced (10 GB VRAM holds one model pack).
+# The image-to-3D server is a separate image, container and port, and wants a
+# persistent HF cache because its node auto-downloads model folders:
+#
+#   docker stop comfyui
+#   IMAGE=comfyui:3d DOCKERFILE=comfyui-3d NAME=comfyui-3d PORT=8189 \
+#     HF_CACHE_DIR=/AI/models/comfyui/hf_cache ./run_comfyui.sh --build
+#
 # Logs:  docker logs -f comfyui      Stop: docker stop comfyui
 #
 # The container is persistent (no --rm) and restarts with the daemon, so a
@@ -60,7 +68,7 @@ if docker ps -a --format '{{.Names}}' | grep -qx "$NAME"; then
 fi
 
 if [[ $BUILD -eq 1 ]]; then
-  docker build -t "$IMAGE" -f "$here/docker/comfyui/Dockerfile" "$here/docker/comfyui"
+  docker build -t "$IMAGE" -f "$here/docker/${DOCKERFILE:-comfyui}/Dockerfile" "$here/docker/${DOCKERFILE:-comfyui}"
 fi
 
 # Model data is bind-mounted, never baked in and never in a Docker volume.
@@ -90,6 +98,41 @@ RUN_ARGS=(
   -e HF_HUB_CACHE=/tmp/hf_cache
   -e HF_HOME=/tmp/hf
 )
+
+# comfyui-3d's node pack auto-downloads diffusers model *folders* (multi-GB),
+# not the flat files this deployment curates by hand. Disposable is fine for a
+# cache nothing fetches, but on that image every container restart would
+# re-download gigabytes, so point the cache at the host instead:
+#   HF_CACHE_DIR=/AI/models/comfyui/hf_cache IMAGE=comfyui:3d ... ./run_comfyui.sh
+# It stays a separate directory rather than going under models/ because
+# models/ is mounted read-only on purpose and is flat-file curated.
+if [[ -n "${HF_CACHE_DIR:-}" ]]; then
+  mkdir -p "$HF_CACHE_DIR"
+  RUN_ARGS+=(
+    -v "${HF_CACHE_DIR}:/hf_cache"
+    -e HF_HUB_CACHE=/hf_cache/hub
+    -e HF_HOME=/hf_cache
+  )
+fi
+
+# Only one GPU container at a time. The 3080 has 10 GB and both images load a
+# multi-GB model, so a second one does not slow the first down -- it OOMs it.
+# The failure is easy to misread as a bad model, so refuse up front instead.
+# (ComfyUI's own history confirms the same constraint: never load SD1.5 and
+# SDXL together.)
+# There is no "is this container using the GPU" filter in `docker ps`, and on
+# this box every running container is ours and wants the GPU -- so any other
+# running name counts. Being wrong here only costs a flag to set.
+# The `grep -vx` here exits 1 in the normal case (nothing else running), and
+# this script runs under `set -e`, where a failed command substitution in an
+# assignment aborts the whole run -- so the `|| true` is load-bearing, not
+# decoration.
+OTHER_GPU="$(docker ps --format '{{.Names}}' | grep -vx "$NAME" | tr '\n' ' ' || true)"
+if [[ "${ALLOW_GPU_SHARE:-0}" != "1" && -n "$OTHER_GPU" ]]; then
+  echo "another container is already running: $OTHER_GPU" >&2
+  echo "10 GB of VRAM holds one model pack at a time -- docker stop it first, or set ALLOW_GPU_SHARE=1 if you know otherwise." >&2
+  exit 1
+fi
 
 # Extra ComfyUI arguments, appended after the image's fixed ENTRYPOINT args.
 # Handy for working around a bad default without rebuilding, e.g.
